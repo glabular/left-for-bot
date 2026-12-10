@@ -5,6 +5,7 @@ using left_4_bot.Persistence;
 using left_4_bot.Rcon;
 using left_4_bot.ServerLogs;
 using left_4_bot.Spy;
+using left_4_bot.Storage;
 using left_4_bot.TelegramClient;
 using left_4_bot.Whois;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +13,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Telegram.Bot;
 
 namespace left_4_bot;
@@ -34,6 +36,8 @@ public static class BotHostRunner
         builder.Services.Configure<CallListOptions>(
             builder.Configuration.GetSection(CallListOptions.SectionName));
         builder.Services.AddSingleton<CallListService>();
+        builder.Services.Configure<BotStorageOptions>(
+            builder.Configuration.GetSection(BotStorageOptions.SectionName));
         builder.Services.AddServerLogSync(builder.Configuration);
         builder.Services.AddRcon(builder.Configuration);
         builder.Services.AddWhois(builder.Configuration);
@@ -50,7 +54,12 @@ public static class BotHostRunner
         builder.Services.AddSingleton<HeavyCommandGate>();
         builder.Services.AddSingleton<GroupCommandHandler>();
 
-        var dbPath = Path.Combine(builder.Environment.ContentRootPath, "data", "bot.db");
+        var contentRoot = builder.Environment.ContentRootPath;
+        var storageRoot = builder.Configuration
+            .GetSection(BotStorageOptions.SectionName)
+            .Get<BotStorageOptions>()
+            ?.Root;
+        var dbPath = BotStoragePaths.ResolveDatabasePath(contentRoot, storageRoot);
         builder.Services.AddBotPersistence(dbPath);
 
         var host = builder.Build();
@@ -59,6 +68,20 @@ public static class BotHostRunner
         {
             e.Cancel = true;
         };
+
+        var startupLogger = host.Services.GetRequiredService<ILoggerFactory>()
+            .CreateLogger("BotHostRunner");
+        var serverLogOptions = host.Services.GetRequiredService<IOptions<ServerLogSyncOptions>>().Value;
+        var botStorageOptions = host.Services.GetRequiredService<IOptions<BotStorageOptions>>().Value;
+        var serverLogInbox = BotStoragePaths.ResolveServerLogInboxDirectory(
+            serverLogOptions.LocalInboxDirectory,
+            botStorageOptions.Root);
+        var playStatsInbox = BotStoragePaths.ResolvePlayStatsInboxDirectory(
+            serverLogOptions.LocalPlayStatsInboxDirectory,
+            botStorageOptions.Root);
+        startupLogger.LogInformation("Database path: {DatabasePath}", dbPath);
+        startupLogger.LogInformation("Server log inbox: {ServerLogInbox}", serverLogInbox);
+        startupLogger.LogInformation("Playstats inbox: {PlayStatsInbox}", playStatsInbox);
 
         await using (var scope = host.Services.CreateAsyncScope())
         {

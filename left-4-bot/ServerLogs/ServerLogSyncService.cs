@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Sockets;
 using FluentFTP;
 using FluentFTP.Exceptions;
+using left_4_bot.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -9,7 +10,6 @@ namespace left_4_bot.ServerLogs;
 
 public sealed class ServerLogSyncService
 {
-    private const string PreferredInboxDirectory = @"D:\temp\left4dead_logs";
     private const int MaxDownloadAttempts = 3;
     private const int MaxListAttempts = 2;
 
@@ -29,15 +29,18 @@ public sealed class ServerLogSyncService
         "  dotnet user-secrets set \"ServerLogs:RemotePlayStatsDirectory\" \"left4dead2/addons/sourcemod/logs\"";
 
     private readonly ServerLogSyncOptions _options;
+    private readonly BotStorageOptions _storageOptions;
     private readonly IServerFtpClient _ftpClient;
     private readonly ILogger<ServerLogSyncService> _logger;
 
     public ServerLogSyncService(
         IOptions<ServerLogSyncOptions> options,
+        IOptions<BotStorageOptions> storageOptions,
         IServerFtpClient ftpClient,
         ILogger<ServerLogSyncService> logger)
     {
         _options = options.Value;
+        _storageOptions = storageOptions.Value;
         _ftpClient = ftpClient;
         _logger = logger;
     }
@@ -339,18 +342,15 @@ public sealed class ServerLogSyncService
         return false;
     }
 
-    private string ResolveLocalInboxDirectory()
-    {
-        if (IsDriveAvailable('D'))
-        {
-            return PreferredInboxDirectory;
-        }
-
-        return Path.GetFullPath(_options.LocalInboxDirectory);
-    }
+    private string ResolveLocalInboxDirectory() =>
+        BotStoragePaths.ResolveServerLogInboxDirectory(
+            _options.LocalInboxDirectory,
+            _storageOptions.Root);
 
     private string ResolveLocalPlayStatsInboxDirectory() =>
-        Path.GetFullPath(_options.LocalPlayStatsInboxDirectory);
+        BotStoragePaths.ResolvePlayStatsInboxDirectory(
+            _options.LocalPlayStatsInboxDirectory,
+            _storageOptions.Root);
 
     private string ResolveRemotePlayStatsDirectory()
     {
@@ -385,13 +385,6 @@ public sealed class ServerLogSyncService
     private static void EnsureInboxDirectory(string inboxDirectory)
     {
         Directory.CreateDirectory(inboxDirectory);
-    }
-
-    private static bool IsDriveAvailable(char driveLetter)
-    {
-        var driveRoot = $"{driveLetter}:\\";
-        return DriveInfo.GetDrives()
-            .Any(drive => drive.Name.Equals(driveRoot, StringComparison.OrdinalIgnoreCase));
     }
 
     private string? ValidateOptions()
