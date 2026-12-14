@@ -1,20 +1,25 @@
 using System.Globalization;
-
+using System.Text.RegularExpressions;
 using left_4_bot.Whois;
+using Microsoft.Extensions.Logging;
 
 namespace left_4_bot.Rcon;
 
 /// <summary>
 /// Bans and unbans Steam IDs on the game server via RCON.
 /// </summary>
-public sealed class ServerBanService
+public sealed partial class ServerBanService
 {
-    private readonly ServerRconService _rcon;
+    private static readonly Regex ClassicSteamIdRegex = ClassicSteamIdPattern();
+
+    private readonly IServerRconExecutor _rcon;
+    private readonly ILogger<ServerBanService> _logger;
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
-    public ServerBanService(ServerRconService rcon)
+    public ServerBanService(IServerRconExecutor rcon, ILogger<ServerBanService> logger)
     {
         _rcon = rcon;
+        _logger = logger;
     }
 
     /// <summary>
@@ -35,12 +40,20 @@ public sealed class ServerBanService
             return (false, result.Message, []);
         }
 
-        var entries = BanIdListParser.Parse(result.Message);
-        return (true, result.Message, entries);
+        var parsed = BanIdListParser.ParseDetailed(result.Message);
+        if (!parsed.IsReliable)
+        {
+            return (
+                false,
+                parsed.ErrorMessage ?? "Не удалось разобрать ответ listid.",
+                []);
+        }
+
+        return (true, result.Message, parsed.Entries);
     }
 
     /// <summary>
-    /// Permanently bans a Steam ID and persists the ban list.
+    /// Permanently bans a Steam ID, confirms it in a fresh <c>listid</c>, then requests <c>writeid</c>.
     /// </summary>
     public async Task<ServerBanActionResult> BanAsync(
         string classicSteamId,
@@ -52,7 +65,7 @@ public sealed class ServerBanService
             return new ServerBanActionResult(false, configError);
         }
 
-        if (string.IsNullOrWhiteSpace(classicSteamId))
+        if (!TryNormalizeTargetSteamId(classicSteamId, out var canonical, out var banIdArgument))
         {
             return new ServerBanActionResult(false, "Некорректный Steam ID.");
         }
@@ -66,13 +79,34 @@ public sealed class ServerBanService
 
         try
         {
+            _logger.LogInformation(
+                "Ban requested for {SteamId}",
+                canonical);
+
+            var existing = await ReadBanListUnderLockAsync(cancellationToken);
+            if (!existing.IsSuccess)
+            {
+                return new ServerBanActionResult(false, existing.Message);
+            }
+
+            if (FindExactBan(existing.Entries, canonical) is not null)
+            {
+                return new ServerBanActionResult(
+                    false,
+                    "Этот игрок уже в бане на сервере. Снимите бан через /unban.");
+            }
+
             var banCommand = string.Create(
                 CultureInfo.InvariantCulture,
-                $"banid 0 {classicSteamId.Trim()} kick");
+                $"banid 0 {banIdArgument} kick");
 
             var ban = await _rcon.TryExecuteAsync(banCommand, cancellationToken);
             if (!ban.IsSuccess)
             {
+                _logger.LogWarning(
+                    "Ban RCON failed for {SteamId}: {Error}",
+                    canonical,
+                    ban.Message);
                 return new ServerBanActionResult(false, ban.Message);
             }
 
@@ -83,21 +117,67 @@ public sealed class ServerBanService
                     "Этот игрок уже в бане на сервере. Снимите бан через /unban.");
             }
 
-            var write = await _rcon.TryExecuteAsync("writeid", cancellationToken);
-            if (!write.IsSuccess)
+            var afterBan = await ReadBanListUnderLockAsync(cancellationToken);
+            if (!afterBan.IsSuccess)
             {
+                _logger.LogWarning(
+                    "Ban command sent for {SteamId}, but listid confirmation failed: {Error}",
+                    canonical,
+                    afterBan.Message);
                 return new ServerBanActionResult(
                     false,
-                    $"Бан отправлен, но не удалось сохранить список (writeid): {write.Message}\n"
-                    + "Бан может исчезнуть после перезапуска сервера.");
+                    "Команда бана отправлена, но не удалось подтвердить результат по listid.\n"
+                    + afterBan.Message
+                    + "\nПроверьте /unban и не повторяйте бан, пока не будет ясно состояние списка.");
             }
 
-            // Success text (with player name / HTML) is built by the command handler.
+            var confirmed = FindExactBan(afterBan.Entries, canonical);
+            if (confirmed is null)
+            {
+                _logger.LogWarning(
+                    "Ban command sent for {SteamId}, but listid does not contain the target",
+                    canonical);
+                return new ServerBanActionResult(
+                    false,
+                    "Команда бана отправлена, но игрок не появился в listid. Бан не подтверждён.");
+            }
+
+            if (!IsPermanentDuration(confirmed.DurationLabel))
+            {
+                _logger.LogWarning(
+                    "Ban for {SteamId} is present but not permanent: {Duration}",
+                    canonical,
+                    confirmed.DurationLabel);
+                return new ServerBanActionResult(
+                    false,
+                    "Игрок появился в банлисте, но срок не permanent. Постоянный бан не подтверждён.");
+            }
+
+            var persist = await TryWriteIdAsync(cancellationToken);
+            _logger.LogInformation(
+                "Ban confirmed in memory for {SteamId}. PersistStatus={PersistStatus}",
+                canonical,
+                persist.Status);
+
             var detail = string.IsNullOrWhiteSpace(ban.Message)
                 ? string.Empty
                 : ban.Message.Trim();
 
-            return new ServerBanActionResult(true, detail);
+            if (persist.Status == ServerBanPersistStatus.WriteCommandFailed)
+            {
+                var warning =
+                    "Бан подтверждён в памяти сервера, но не удалось сохранить список (writeid): "
+                    + persist.Message
+                    + "\nБан может исчезнуть после перезапуска сервера.";
+                if (!string.IsNullOrWhiteSpace(detail))
+                {
+                    warning = detail + "\n" + warning;
+                }
+
+                return new ServerBanActionResult(true, warning, persist.Status);
+            }
+
+            return new ServerBanActionResult(true, detail, persist.Status);
         }
         finally
         {
@@ -106,10 +186,10 @@ public sealed class ServerBanService
     }
 
     /// <summary>
-    /// Removes a ban by engine ban-list slot and persists the ban list.
+    /// Removes a ban by Steam ID after a fresh <c>listid</c> lookup, confirms removal, then requests <c>writeid</c>.
+    /// Never sends <c>removeid</c> with a numeric slot.
     /// </summary>
-    public async Task<ServerBanActionResult> UnbanAsync(
-        int banSlot,
+    public async Task<ServerBanActionResult> UnbanBySteamIdAsync(
         string classicSteamId,
         CancellationToken cancellationToken)
     {
@@ -117,6 +197,11 @@ public sealed class ServerBanService
         if (configError is not null)
         {
             return new ServerBanActionResult(false, configError);
+        }
+
+        if (!TryNormalizeTargetSteamId(classicSteamId, out var canonical, out _))
+        {
+            return new ServerBanActionResult(false, "Некорректный Steam ID.");
         }
 
         if (!await _mutex.WaitAsync(0, cancellationToken))
@@ -128,13 +213,54 @@ public sealed class ServerBanService
 
         try
         {
-            var removeCommand = string.Create(
-                CultureInfo.InvariantCulture,
-                $"removeid {banSlot}");
+            _logger.LogInformation(
+                "Unban requested for {SteamId}",
+                canonical);
 
+            var before = await ReadBanListUnderLockAsync(cancellationToken);
+            if (!before.IsSuccess)
+            {
+                return new ServerBanActionResult(false, before.Message);
+            }
+
+            var matches = before.Entries
+                .Where(e => string.Equals(e.ClassicSteamId, canonical, StringComparison.Ordinal))
+                .ToList();
+
+            if (matches.Count == 0)
+            {
+                return new ServerBanActionResult(
+                    false,
+                    "Этот игрок не в бане на сервере.");
+            }
+
+            if (matches.Count > 1)
+            {
+                _logger.LogWarning(
+                    "Unban aborted for {SteamId}: {Count} matching listid rows",
+                    canonical,
+                    matches.Count);
+                return new ServerBanActionResult(
+                    false,
+                    "В listid несколько одинаковых записей для этого Steam ID. Разбан отменён.");
+            }
+
+            var target = matches[0];
+            if (!ClassicSteamIdRegex.IsMatch(target.RawSteamId))
+            {
+                return new ServerBanActionResult(
+                    false,
+                    "Сервер вернул некорректный Steam ID для разбана. Команда не отправлена.");
+            }
+
+            var removeCommand = "removeid " + target.RawSteamId;
             var remove = await _rcon.TryExecuteAsync(removeCommand, cancellationToken);
             if (!remove.IsSuccess)
             {
+                _logger.LogWarning(
+                    "Unban RCON failed for {SteamId}: {Error}",
+                    canonical,
+                    remove.Message);
                 return new ServerBanActionResult(false, remove.Message);
             }
 
@@ -147,17 +273,47 @@ public sealed class ServerBanService
                         : remove.Message.Trim());
             }
 
-            var write = await _rcon.TryExecuteAsync("writeid", cancellationToken);
-            if (!write.IsSuccess)
+            var after = await ReadBanListUnderLockAsync(cancellationToken);
+            if (!after.IsSuccess)
             {
+                _logger.LogWarning(
+                    "Unban command sent for {SteamId}, but listid confirmation failed: {Error}",
+                    canonical,
+                    after.Message);
                 return new ServerBanActionResult(
                     false,
-                    $"Бан снят в памяти сервера, но не удалось сохранить список (writeid): {write.Message}\n"
-                    + "После перезапуска бан может вернуться.");
+                    "Команда разбана отправлена, но не удалось подтвердить результат по listid.\n"
+                    + after.Message
+                    + "\nПроверьте /unban перед повтором.");
             }
 
-            // Success text is built by the command handler.
-            return new ServerBanActionResult(true, string.Empty);
+            if (FindExactBan(after.Entries, canonical) is not null)
+            {
+                _logger.LogWarning(
+                    "Unban command sent for {SteamId}, but listid still contains the target",
+                    canonical);
+                return new ServerBanActionResult(
+                    false,
+                    "Команда разбана отправлена, но игрок всё ещё есть в listid. Бан не снят.");
+            }
+
+            var persist = await TryWriteIdAsync(cancellationToken);
+            _logger.LogInformation(
+                "Unban confirmed in memory for {SteamId}. PersistStatus={PersistStatus}",
+                canonical,
+                persist.Status);
+
+            if (persist.Status == ServerBanPersistStatus.WriteCommandFailed)
+            {
+                return new ServerBanActionResult(
+                    true,
+                    "Бан снят в памяти сервера, но не удалось сохранить список (writeid): "
+                    + persist.Message
+                    + "\nПосле перезапуска бан может вернуться.",
+                    persist.Status);
+            }
+
+            return new ServerBanActionResult(true, string.Empty, persist.Status);
         }
         finally
         {
@@ -165,40 +321,74 @@ public sealed class ServerBanService
         }
     }
 
-    /// <summary>
-    /// Finds a ban by classic Steam ID via <c>listid</c>, then removes and persists it.
-    /// </summary>
-    public async Task<ServerBanActionResult> UnbanBySteamIdAsync(
-        string classicSteamId,
+    private async Task<(bool IsSuccess, string Message, IReadOnlyList<ServerBanListEntry> Entries)>
+        ReadBanListUnderLockAsync(CancellationToken cancellationToken)
+    {
+        var result = await _rcon.TryExecuteAsync("listid", cancellationToken);
+        if (!result.IsSuccess)
+        {
+            return (false, result.Message, []);
+        }
+
+        var parsed = BanIdListParser.ParseDetailed(result.Message);
+        if (!parsed.IsReliable)
+        {
+            return (
+                false,
+                parsed.ErrorMessage ?? "Не удалось разобрать ответ listid.",
+                []);
+        }
+
+        return (true, result.Message, parsed.Entries);
+    }
+
+    private async Task<(ServerBanPersistStatus Status, string Message)> TryWriteIdAsync(
         CancellationToken cancellationToken)
     {
+        var write = await _rcon.TryExecuteAsync("writeid", cancellationToken);
+        if (!write.IsSuccess)
+        {
+            return (ServerBanPersistStatus.WriteCommandFailed, write.Message);
+        }
+
+        return (ServerBanPersistStatus.WriteCommandSucceeded, write.Message);
+    }
+
+    private static ServerBanListEntry? FindExactBan(
+        IReadOnlyList<ServerBanListEntry> entries,
+        string canonicalSteamId) =>
+        entries.FirstOrDefault(e =>
+            string.Equals(e.ClassicSteamId, canonicalSteamId, StringComparison.Ordinal));
+
+    private static bool IsPermanentDuration(string? durationLabel) =>
+        string.Equals(durationLabel, "навсегда", StringComparison.Ordinal);
+
+    private static bool TryNormalizeTargetSteamId(
+        string classicSteamId,
+        out string canonical,
+        out string commandArgument)
+    {
+        canonical = string.Empty;
+        commandArgument = string.Empty;
+
         if (string.IsNullOrWhiteSpace(classicSteamId))
         {
-            return new ServerBanActionResult(false, "Некорректный Steam ID.");
+            return false;
         }
 
-        if (!SteamIdConverter.TryToCanonicalClassic(classicSteamId.Trim(), out var canonical))
+        var trimmed = classicSteamId.Trim();
+        if (!SteamIdConverter.TryToCanonicalClassic(trimmed, out canonical))
         {
-            canonical = classicSteamId.Trim();
+            return false;
         }
 
-        var (isSuccess, message, entries) = await GetBanListAsync(cancellationToken);
-        if (!isSuccess)
+        if (!ClassicSteamIdRegex.IsMatch(canonical))
         {
-            return new ServerBanActionResult(false, message);
+            return false;
         }
 
-        var entry = entries.FirstOrDefault(e =>
-            string.Equals(e.ClassicSteamId, canonical, StringComparison.Ordinal));
-
-        if (entry is null)
-        {
-            return new ServerBanActionResult(
-                false,
-                "Этот игрок не в бане на сервере.");
-        }
-
-        return await UnbanAsync(entry.BanSlot, entry.ClassicSteamId, cancellationToken);
+        commandArgument = canonical;
+        return true;
     }
 
     private static bool LooksAlreadyBanned(string response)
@@ -224,4 +414,9 @@ public sealed class ServerBanService
             || response.Contains("invalid", StringComparison.OrdinalIgnoreCase)
             || response.Contains("failed", StringComparison.OrdinalIgnoreCase);
     }
+
+    [GeneratedRegex(
+        @"^STEAM_[01]:[01]:\d+$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ClassicSteamIdPattern();
 }

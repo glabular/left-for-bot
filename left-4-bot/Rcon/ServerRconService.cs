@@ -4,7 +4,7 @@ using Microsoft.Extensions.Options;
 
 namespace left_4_bot.Rcon;
 
-public sealed class ServerRconService
+public sealed class ServerRconService : IServerRconExecutor
 {
     private const int TelegramMessageLimit = 4096;
     private const string TruncationSuffix = "\n\n… (обрезано)";

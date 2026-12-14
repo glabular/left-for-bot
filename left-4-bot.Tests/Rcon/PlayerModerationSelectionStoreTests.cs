@@ -32,23 +32,118 @@ public sealed class PlayerModerationSelectionStoreTests
     }
 
     [Fact]
-    public void TryGetUnbanEntry_UsesIndependentList()
+    public void TryGetUnbanEntry_UsesOneListPerChat_WithoutMessageId()
     {
         var store = new PlayerModerationSelectionStore();
-        store.SetBanCandidates([new RecentPlayerEntry("A", "STEAM_1:0:1")]);
 
-        Assert.False(store.TryGetUnbanEntry(1, out _, out var error));
-        Assert.Contains("/unban", error, StringComparison.Ordinal);
+        Assert.False(store.TryGetUnbanEntry(10, 1, out _, out var missingStatus, out var missingError));
+        Assert.Equal(UnbanListLookupStatus.Missing, missingStatus);
+        Assert.Contains("Списка банов ещё нет", missingError, StringComparison.OrdinalIgnoreCase);
 
         store.SetUnbanEntries(
-        [
-            new UnbanSelectionEntry(0, "STEAM_1:0:9", "Nick", "permanent"),
-        ]);
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:9", "Nick", "навсегда"),
+            });
 
-        Assert.True(store.TryGetUnbanEntry(1, out var entry, out _));
-        Assert.Equal(0, entry!.BanSlot);
-        Assert.Equal("STEAM_1:0:9", entry.ClassicSteamId);
+        Assert.True(store.TryGetUnbanEntry(10, 1, out var entry, out var foundStatus, out _));
+        Assert.Equal(UnbanListLookupStatus.Found, foundStatus);
+        Assert.Equal("STEAM_1:0:9", entry!.ClassicSteamId);
         Assert.Equal("Nick", entry.DisplayName);
+
+        Assert.False(store.TryGetUnbanEntry(11, 1, out _, out var otherChatStatus, out _));
+        Assert.Equal(UnbanListLookupStatus.Missing, otherChatStatus);
+    }
+
+    [Fact]
+    public void SetUnbanEntries_ReplacesPreviousSnapshotInSameChat()
+    {
+        var store = new PlayerModerationSelectionStore();
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:1", "OldOne", "навсегда"),
+            });
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:2", "NewOne", "навсегда"),
+                [2] = new UnbanSelectionEntry("STEAM_1:0:3", "AlsoNew", "навсегда"),
+            });
+
+        Assert.True(store.TryGetUnbanEntry(10, 1, out var entry, out _, out _));
+        Assert.Equal("STEAM_1:0:2", entry!.ClassicSteamId);
+        Assert.True(store.TryGetUnbanEntry(10, 2, out var second, out _, out _));
+        Assert.Equal("STEAM_1:0:3", second!.ClassicSteamId);
+        Assert.Equal(1, store.ActiveUnbanListCount);
+    }
+
+    [Fact]
+    public void ConsumeUnbanList_MakesNextLookupAlreadyUsed()
+    {
+        var store = new PlayerModerationSelectionStore();
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:1", "A", "навсегда"),
+                [2] = new UnbanSelectionEntry("STEAM_1:0:2", "B", "навсегда"),
+            });
+
+        Assert.True(store.TryGetUnbanEntry(10, 1, out var first, out _, out _));
+        Assert.Equal("STEAM_1:0:1", first!.ClassicSteamId);
+
+        store.ConsumeUnbanList(10);
+
+        Assert.False(store.TryGetUnbanEntry(10, 2, out _, out var status, out var error));
+        Assert.Equal(UnbanListLookupStatus.AlreadyUsed, status);
+        Assert.Contains("уже использован", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, store.ActiveUnbanListCount);
+    }
+
+    [Fact]
+    public void InvalidIndex_DoesNotConsumeList()
+    {
+        var store = new PlayerModerationSelectionStore();
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:1", "A", "навсегда"),
+            });
+
+        Assert.False(store.TryGetUnbanEntry(10, 9, out _, out var status, out var error));
+        Assert.Equal(UnbanListLookupStatus.InvalidIndex, status);
+        Assert.Contains("Номера 9 нет", error, StringComparison.Ordinal);
+
+        Assert.True(store.TryGetUnbanEntry(10, 1, out var entry, out var foundStatus, out _));
+        Assert.Equal(UnbanListLookupStatus.Found, foundStatus);
+        Assert.Equal("STEAM_1:0:1", entry!.ClassicSteamId);
+    }
+
+    [Fact]
+    public void MultiPageNumbers_AreStoredInOneChatSnapshot()
+    {
+        var store = new PlayerModerationSelectionStore();
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:1", "A", "навсегда"),
+                [2] = new UnbanSelectionEntry("STEAM_1:0:2", "B", "навсегда"),
+                [3] = new UnbanSelectionEntry("STEAM_1:0:3", "C", "навсегда"),
+            });
+
+        Assert.True(store.TryGetUnbanEntry(10, 3, out var entry, out _, out _));
+        Assert.Equal("STEAM_1:0:3", entry!.ClassicSteamId);
     }
 
     [Fact]
@@ -76,13 +171,42 @@ public sealed class PlayerModerationSelectionStoreTests
         var store = new PlayerModerationSelectionStore(time);
 
         store.SetUnbanEntries(
-        [
-            new UnbanSelectionEntry(0, "STEAM_1:0:9", "Nick", "permanent"),
-        ]);
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:9", "Nick", "навсегда"),
+            });
 
         time.UtcNowValue = time.UtcNowValue.AddMinutes(11);
-        Assert.False(store.TryGetUnbanEntry(1, out _, out var expiredError));
-        Assert.Contains("/unban", expiredError, StringComparison.Ordinal);
+        Assert.False(store.TryGetUnbanEntry(10, 1, out _, out var status, out var expiredError));
+        Assert.Equal(UnbanListLookupStatus.Expired, status);
+        Assert.Contains("устарел", expiredError, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, store.ActiveUnbanListCount);
+    }
+
+    [Fact]
+    public void SetUnbanEntries_AfterConsume_RestoresActiveList()
+    {
+        var store = new PlayerModerationSelectionStore();
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:1", "A", "навсегда"),
+            });
+        store.ConsumeUnbanList(10);
+
+        store.SetUnbanEntries(
+            10,
+            new Dictionary<int, UnbanSelectionEntry>
+            {
+                [1] = new UnbanSelectionEntry("STEAM_1:0:2", "B", "навсегда"),
+            });
+
+        Assert.True(store.TryGetUnbanEntry(10, 1, out var entry, out var status, out _));
+        Assert.Equal(UnbanListLookupStatus.Found, status);
+        Assert.Equal("STEAM_1:0:2", entry!.ClassicSteamId);
     }
 
     private sealed class ManualTimeProvider : TimeProvider

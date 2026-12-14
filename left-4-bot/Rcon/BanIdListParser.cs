@@ -18,11 +18,25 @@ public static partial class BanIdListParser
     /// </summary>
     /// <param name="listidText">Raw RCON response.</param>
     /// <returns>Parsed entries in list order; empty when none found.</returns>
-    public static IReadOnlyList<ServerBanListEntry> Parse(string listidText)
+    public static IReadOnlyList<ServerBanListEntry> Parse(string listidText) =>
+        ParseDetailed(listidText).Entries;
+
+    /// <summary>
+    /// Parses a <c>listid</c> response and reports whether the result is reliable for confirmation checks.
+    /// </summary>
+    /// <param name="listidText">Raw RCON response.</param>
+    /// <returns>
+    /// A reliable result when rows were parsed, or when the response is recognized as an empty ban list;
+    /// otherwise an unreliable result that must not be treated as proof of absence.
+    /// </returns>
+    public static BanIdListParseResult ParseDetailed(string listidText)
     {
         if (string.IsNullOrWhiteSpace(listidText))
         {
-            return [];
+            return new BanIdListParseResult(
+                false,
+                [],
+                "Пустой ответ listid — нельзя подтвердить состояние банлиста.");
         }
 
         var entries = new List<ServerBanListEntry>();
@@ -60,9 +74,28 @@ public static partial class BanIdListParser
                 duration = "навсегда";
             }
 
-            entries.Add(new ServerBanListEntry(slot, classic, duration));
+            entries.Add(new ServerBanListEntry(slot, classic, rawSteam, duration));
         }
 
-        return entries;
+        if (entries.Count > 0)
+        {
+            return new BanIdListParseResult(true, entries, null);
+        }
+
+        if (LooksLikeRecognizedEmptyList(listidText))
+        {
+            return new BanIdListParseResult(true, [], null);
+        }
+
+        return new BanIdListParseResult(
+            false,
+            [],
+            "Не удалось разобрать ответ listid — нельзя подтвердить состояние банлиста.");
+    }
+
+    private static bool LooksLikeRecognizedEmptyList(string listidText)
+    {
+        return listidText.Contains("empty", StringComparison.OrdinalIgnoreCase)
+            || listidText.Contains("Banid", StringComparison.OrdinalIgnoreCase);
     }
 }

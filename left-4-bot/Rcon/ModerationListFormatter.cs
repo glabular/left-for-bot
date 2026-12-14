@@ -13,6 +13,12 @@ public static class ModerationListFormatter
     private const int TelegramMessageLimit = 4096;
     private const string TruncationSuffix = "\n\n… (обрезано)";
 
+    private const string UnbanListHeader = "<b>Забаненные на сервере</b>";
+    private const string UnbanListContinuationHeader = "<b>Забаненные на сервере</b> (продолжение)";
+    private const string UnbanListFooter =
+        "Снять бан: <code>/unban N</code> или <code>/unban &lt;Steam&gt;</code>. "
+        + "После разбана список нужно запросить снова.";
+
     /// <summary>
     /// Builds an HTML list of recent players for <c>/ban</c>.
     /// </summary>
@@ -38,34 +44,70 @@ public static class ModerationListFormatter
     }
 
     /// <summary>
-    /// Builds an HTML list of banned players for <c>/unban</c>.
+    /// Builds one or more HTML pages of banned players for <c>/unban</c>.
+    /// Each page contains only complete rows and only those rows are selectable.
     /// </summary>
-    public static string FormatUnbanEntries(IReadOnlyList<UnbanSelectionEntry> entries)
+    /// <param name="entries">Banned players in display order.</param>
+    /// <returns>Telegram message pages with 1-based numbers preserved across pages.</returns>
+    public static IReadOnlyList<UnbanListPage> FormatUnbanEntryPages(
+        IReadOnlyList<UnbanSelectionEntry> entries)
     {
-        var builder = new StringBuilder();
-        builder.AppendLine("<b>Забаненные на сервере</b>");
-        builder.AppendLine();
+        ArgumentNullException.ThrowIfNull(entries);
+
+        if (entries.Count == 0)
+        {
+            return [];
+        }
+
+        var pages = new List<UnbanListPage>();
+        var pageEntries = new Dictionary<int, UnbanSelectionEntry>();
+        var isFirstPage = true;
+        StringBuilder? body = null;
 
         for (var i = 0; i < entries.Count; i++)
         {
+            var number = i + 1;
             var entry = entries[i];
-            builder.Append((i + 1).ToString(CultureInfo.InvariantCulture));
-            builder.Append(". ");
-            builder.Append(FormatClickableName(entry.DisplayName, entry.ClassicSteamId));
+            var row = FormatUnbanRow(number, entry);
 
-            if (!string.IsNullOrWhiteSpace(entry.DurationLabel))
+            body ??= StartUnbanPageBody(isFirstPage);
+
+            if (MeasureUnbanPage(body, row) <= TelegramMessageLimit)
             {
-                builder.Append(" — ");
-                builder.Append(StatReportFormatting.EscapeHtml(entry.DurationLabel));
+                body.AppendLine(row);
+                pageEntries[number] = entry;
+                continue;
             }
 
-            builder.AppendLine();
+            if (pageEntries.Count == 0)
+            {
+                // A single row plus header/footer exceeds the limit; skip that row rather than
+                // registering a number the operator cannot see in full.
+                body = null;
+                continue;
+            }
+
+            pages.Add(FinishUnbanPage(body, pageEntries));
+            isFirstPage = false;
+            pageEntries = new Dictionary<int, UnbanSelectionEntry>();
+            body = StartUnbanPageBody(isFirstPage);
+
+            if (MeasureUnbanPage(body, row) > TelegramMessageLimit)
+            {
+                body = null;
+                continue;
+            }
+
+            body.AppendLine(row);
+            pageEntries[number] = entry;
         }
 
-        builder.AppendLine();
-        builder.Append("Отправьте <code>/unban N</code> или <code>/unban &lt;Steam&gt;</code>, чтобы снять бан.");
+        if (body is not null && pageEntries.Count > 0)
+        {
+            pages.Add(FinishUnbanPage(body, pageEntries));
+        }
 
-        return TruncateForTelegram(builder.ToString().TrimEnd());
+        return pages;
     }
 
     /// <summary>
@@ -106,10 +148,10 @@ public static class ModerationListFormatter
     }
 
     /// <summary>
-    /// Builds the «Снимаю бан …» progress line (HTML, clickable name).
+    /// Builds the «Снимаю бан с …» progress line (HTML, clickable name).
     /// </summary>
     public static string FormatUnbanProgress(string name, string classicSteamId) =>
-        $"Снимаю бан {FormatClickableName(name, classicSteamId)}";
+        $"Снимаю бан с {FormatClickableName(name, classicSteamId)}";
 
     /// <summary>
     /// Builds the successful unban confirmation (HTML, clickable name).
@@ -117,6 +159,41 @@ public static class ModerationListFormatter
     public static string FormatUnbanSuccess(string name, string classicSteamId) =>
         $"Бан снят с {FormatClickableName(name, classicSteamId)}";
 
+    private static StringBuilder StartUnbanPageBody(bool isFirstPage)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine(isFirstPage ? UnbanListHeader : UnbanListContinuationHeader);
+        builder.AppendLine();
+        return builder;
+    }
+
+    private static UnbanListPage FinishUnbanPage(
+        StringBuilder body,
+        IReadOnlyDictionary<int, UnbanSelectionEntry> pageEntries)
+    {
+        body.AppendLine();
+        body.Append(UnbanListFooter);
+        return new UnbanListPage(body.ToString().TrimEnd(), pageEntries);
+    }
+
+    private static int MeasureUnbanPage(StringBuilder body, string nextRow) =>
+        body.Length + nextRow.Length + 1 + 1 + UnbanListFooter.Length;
+
+    private static string FormatUnbanRow(int number, UnbanSelectionEntry entry)
+    {
+        var builder = new StringBuilder();
+        builder.Append(number.ToString(CultureInfo.InvariantCulture));
+        builder.Append(". ");
+        builder.Append(FormatClickableName(entry.DisplayName, entry.ClassicSteamId));
+
+        if (!string.IsNullOrWhiteSpace(entry.DurationLabel))
+        {
+            builder.Append(" — ");
+            builder.Append(StatReportFormatting.EscapeHtml(entry.DurationLabel));
+        }
+
+        return builder.ToString();
+    }
 
     private static string TruncateForTelegram(string text)
     {

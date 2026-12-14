@@ -23,6 +23,7 @@ public sealed class BanIdListFindBySteamTests
 
         Assert.NotNull(found);
         Assert.Equal(0, found.BanSlot);
+        Assert.Equal("STEAM_0:1:27262762", found.RawSteamId);
         Assert.Equal("навсегда", found.DurationLabel);
     }
 
