@@ -208,6 +208,7 @@ public sealed class GroupCommandHandler
     private readonly WhoisSessionTracker _whoisSessionTracker;
     private readonly SpyState _spyState;
     private readonly PlayersService _playersService;
+    private readonly BotCommandUsageService _commandUsage;
     private readonly SteamPlayerProfileService _steamProfiles;
     private readonly BettingService _bettingService;
     private readonly HeavyCommandGate _heavyCommandGate;
@@ -228,6 +229,7 @@ public sealed class GroupCommandHandler
         WhoisSessionTracker whoisSessionTracker,
         SpyState spyState,
         PlayersService playersService,
+        BotCommandUsageService commandUsage,
         SteamPlayerProfileService steamProfiles,
         BettingService bettingService,
         HeavyCommandGate heavyCommandGate,
@@ -247,6 +249,7 @@ public sealed class GroupCommandHandler
         _whoisSessionTracker = whoisSessionTracker;
         _spyState = spyState;
         _playersService = playersService;
+        _commandUsage = commandUsage;
         _steamProfiles = steamProfiles;
         _bettingService = bettingService;
         _heavyCommandGate = heavyCommandGate;
@@ -329,6 +332,14 @@ public sealed class GroupCommandHandler
 
         if (handled)
         {
+            if (message.From is not null)
+            {
+                await _commandUsage.RecordAsync(
+                    message.From.Id,
+                    command.ToLowerInvariant(),
+                    cancellationToken);
+            }
+
             await TryGrantCommandRewardAsync(message, command, args, cancellationToken);
         }
     }

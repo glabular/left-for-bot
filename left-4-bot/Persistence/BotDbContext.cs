@@ -15,6 +15,8 @@ public sealed class BotDbContext : DbContext
 
     public DbSet<DailyBet> DailyBets => Set<DailyBet>();
 
+    public DbSet<BotCommandUsage> BotCommandUsages => Set<BotCommandUsage>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var player = modelBuilder.Entity<Player>();
@@ -37,5 +39,12 @@ public sealed class BotDbContext : DbContext
         bet.HasKey(b => b.Id);
         bet.HasIndex(b => new { b.GamingDayAnchor, b.TelegramUserId }).IsUnique();
         bet.Property(b => b.TargetSteamId).HasMaxLength(32).IsRequired();
+
+        var usage = modelBuilder.Entity<BotCommandUsage>();
+
+        usage.HasKey(u => u.Id);
+        usage.Property(u => u.Command).HasMaxLength(32).IsRequired();
+        usage.HasIndex(u => new { u.TelegramUserId, u.Command });
+        usage.HasIndex(u => u.CalledAt);
     }
 }

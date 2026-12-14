@@ -18,6 +18,7 @@ public static class PersistenceServiceCollectionExtensions
             options.UseSqlite($"Data Source={dbPath}"));
 
         services.AddSingleton<PlayersService>();
+        services.AddSingleton<BotCommandUsageService>();
         // Market rollover and early-close stay in the repo but are not started:
         // they would poll SQLite every minute and force FTP log tailing until 20:00 MSK.
         services.AddSingleton<BettingService>();
