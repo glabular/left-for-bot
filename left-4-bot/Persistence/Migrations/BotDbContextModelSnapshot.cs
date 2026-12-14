@@ -31,6 +31,11 @@ namespace left_4_bot.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("TelegramUserId")
                         .HasColumnType("INTEGER");
 

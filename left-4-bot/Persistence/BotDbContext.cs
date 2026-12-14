@@ -43,6 +43,7 @@ public sealed class BotDbContext : DbContext
         var usage = modelBuilder.Entity<BotCommandUsage>();
 
         usage.HasKey(u => u.Id);
+        usage.Property(u => u.DisplayName).HasMaxLength(128).IsRequired();
         usage.Property(u => u.Command).HasMaxLength(32).IsRequired();
         usage.HasIndex(u => new { u.TelegramUserId, u.Command });
         usage.HasIndex(u => u.CalledAt);

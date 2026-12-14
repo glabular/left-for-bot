@@ -22,8 +22,13 @@ public sealed class BotCommandUsageService
     /// <summary>
     /// Inserts one usage row. Database failures are logged and do not propagate.
     /// </summary>
+    /// <param name="telegramUserId">Telegram user id of the caller.</param>
+    /// <param name="displayName">Caller display name snapshot at call time.</param>
+    /// <param name="command">Command name without a leading slash.</param>
+    /// <param name="cancellationToken">Token used to cancel the database write.</param>
     public async Task RecordAsync(
         long telegramUserId,
+        string displayName,
         string command,
         CancellationToken cancellationToken)
     {
@@ -34,6 +39,7 @@ public sealed class BotCommandUsageService
             db.BotCommandUsages.Add(new BotCommandUsage
             {
                 TelegramUserId = telegramUserId,
+                DisplayName = TruncateDisplayName(displayName),
                 Command = command.ToLowerInvariant(),
                 CalledAt = DateTimeOffset.UtcNow,
             });
@@ -48,5 +54,28 @@ public sealed class BotCommandUsageService
                 telegramUserId,
                 command);
         }
+    }
+
+    /// <summary>
+    /// Normalizes a caller display name for storage in <see cref="BotCommandUsage.DisplayName"/>.
+    /// </summary>
+    /// <param name="displayName">
+    /// Raw display name from a live Telegram user or a Desktop export <c>from</c> field.
+    /// May be <see langword="null"/> or whitespace.
+    /// </param>
+    /// <returns>
+    /// An empty string when <paramref name="displayName"/> is null or whitespace;
+    /// otherwise the trimmed value, truncated to 128 characters to match the column max length.
+    /// </returns>
+    internal static string TruncateDisplayName(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = displayName.Trim();
+
+        return trimmed.Length <= 128 ? trimmed : trimmed[..128];
     }
 }

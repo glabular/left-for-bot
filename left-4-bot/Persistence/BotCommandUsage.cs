@@ -10,6 +10,11 @@ public sealed class BotCommandUsage
     public long TelegramUserId { get; set; }
 
     /// <summary>
+    /// Display name snapshot at the time of the call (Telegram first/last name or export <c>from</c>).
+    /// </summary>
+    public string DisplayName { get; set; } = string.Empty;
+
+    /// <summary>
     /// Command name without a leading slash, stored in lower case.
     /// </summary>
     public string Command { get; set; } = string.Empty;

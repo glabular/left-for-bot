@@ -336,6 +336,7 @@ public sealed class GroupCommandHandler
             {
                 await _commandUsage.RecordAsync(
                     message.From.Id,
+                    FormatTelegramDisplayName(message.From),
                     command.ToLowerInvariant(),
                     cancellationToken);
             }
