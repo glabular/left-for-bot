@@ -32,8 +32,9 @@ public sealed class GroupCommandHandler
         Ответьте /call на сообщение человека — добавить/удалить если у него нет @юзернейма.
 
         📊 <b>Статистика</b>
-        /stat — статистика за текущий день.
-        /stat [дата] — статистика за указанный день.
+        /stat —  игровая статистика за текущий день.
+        /stat [дата] — игровая статистика за указанный день.
+        /botstats — топ команд бота за всё время.
 
         🖥️ <b>Сервер</b>
         /status — статус сервера.
@@ -288,6 +289,10 @@ public sealed class GroupCommandHandler
 
             case "stat":
                 await HandleStatAsync(bot, message, args, cancellationToken);
+                break;
+
+            case "botstats":
+                await HandleBotStatsAsync(bot, message, cancellationToken);
                 break;
 
             case "status":
@@ -600,6 +605,20 @@ public sealed class GroupCommandHandler
         await bot.SendMessage(
             message.Chat.Id,
             string.Join('\n', lines),
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task HandleBotStatsAsync(
+        ITelegramBotClient bot,
+        Message message,
+        CancellationToken cancellationToken)
+    {
+        var ranking = await _commandUsage.GetAllTimeRankingAsync(cancellationToken);
+        var text = BotCommandUsageReportFormatter.Format(ranking);
+
+        await bot.SendMessage(
+            message.Chat.Id,
+            text,
             cancellationToken: cancellationToken);
     }
 

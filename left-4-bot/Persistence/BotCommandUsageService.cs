@@ -57,6 +57,24 @@ public sealed class BotCommandUsageService
     }
 
     /// <summary>
+    /// Loads all usage rows and builds the all-time top-command ranking for <c>/botstats</c>.
+    /// </summary>
+    /// <param name="cancellationToken">Token used to cancel the database read.</param>
+    /// <returns>Ranking with at most five commands; empty when no countable usages exist.</returns>
+    public async Task<BotCommandUsageAllTimeRanking> GetAllTimeRankingAsync(
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+
+        var usages = await db.BotCommandUsages
+            .AsNoTracking()
+            .Where(usage => usage.Command != BotCommandUsageRankingBuilder.ExcludedCommand)
+            .ToListAsync(cancellationToken);
+
+        return BotCommandUsageRankingBuilder.Build(usages);
+    }
+
+    /// <summary>
     /// Normalizes a caller display name for storage in <see cref="BotCommandUsage.DisplayName"/>.
     /// </summary>
     /// <param name="displayName">
