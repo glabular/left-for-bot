@@ -533,7 +533,7 @@ public sealed class GroupCommandHandler
     {
         if (string.IsNullOrWhiteSpace(args))
         {
-            var favorite = RandomCampaignPicker.PickFrom(_goldenPool.GetCampaigns());
+            var favorite = _goldenPool.PickNextFavorite();
 
             var favoriteText = favorite is null
                 ? EmptyPoolText

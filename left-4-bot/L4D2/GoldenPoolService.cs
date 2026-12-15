@@ -21,6 +21,7 @@ public sealed class GoldenPoolService
     private readonly string _projectAppSettingsPath;
     private readonly string _runtimeAppSettingsPath;
     private List<string> _campaignNames;
+    private readonly HashSet<string> _pickedThisRound = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _sync = new();
 
     public GoldenPoolService(IOptions<GoldenPoolOptions> options)
@@ -45,6 +46,61 @@ public sealed class GoldenPoolService
             }
 
             return result;
+        }
+    }
+
+    /// <summary>
+    /// Selects the next favorite campaign at random without repeating a campaign
+    /// until every favorite campaign has been selected once in the current round.
+    /// </summary>
+    /// <returns>
+    /// The selected campaign, or <see langword="null"/> when the favorite pool is empty.
+    /// </returns>
+    /// <remarks>
+    /// Round state is kept only in memory. After every favorite has been selected,
+    /// the round resets and all favorites become eligible again. Process restart
+    /// also clears the round.
+    /// </remarks>
+    public L4d2Campaign? PickNextFavorite()
+    {
+        lock (_sync)
+        {
+            var remaining = new List<L4d2Campaign>();
+
+            foreach (var name in _campaignNames)
+            {
+                if (_pickedThisRound.Contains(name))
+                {
+                    continue;
+                }
+
+                if (CampaignCatalog.TryGetByEnglishName(name, out var campaign))
+                {
+                    remaining.Add(campaign);
+                }
+            }
+
+            if (remaining.Count == 0)
+            {
+                _pickedThisRound.Clear();
+
+                foreach (var name in _campaignNames)
+                {
+                    if (CampaignCatalog.TryGetByEnglishName(name, out var campaign))
+                    {
+                        remaining.Add(campaign);
+                    }
+                }
+
+                if (remaining.Count == 0)
+                {
+                    return null;
+                }
+            }
+
+            var pick = RandomCampaignPicker.PickFrom(remaining)!.Value;
+            _pickedThisRound.Add(pick.EnglishName);
+            return pick;
         }
     }
 
