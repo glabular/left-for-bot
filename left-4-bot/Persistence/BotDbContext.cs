@@ -56,5 +56,6 @@ public sealed class BotDbContext : DbContext
         banMetadata.HasIndex(b => b.ClassicSteamId).IsUnique();
         banMetadata.Property(b => b.ClassicSteamId).HasMaxLength(32).IsRequired();
         banMetadata.Property(b => b.Reason);
+        banMetadata.Property(b => b.BannedByDisplayName).HasMaxLength(128);
     }
 }

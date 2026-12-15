@@ -929,6 +929,9 @@ public sealed class GroupCommandHandler
                 classicSteamId,
                 reason,
                 bannedByTelegramUserId: message.From?.Id ?? 0,
+                bannedByDisplayName: message.From is null
+                    ? null
+                    : FormatTelegramDisplayName(message.From),
                 cancellationToken);
 
             if (!saved)
@@ -1190,7 +1193,8 @@ public sealed class GroupCommandHandler
             var bannedByPlayer = _playersService.FindByTelegramUserId(metadata.BannedByTelegramUserId);
             bannedByHtml = BanInfoCardFormatter.FormatBannedByHtml(
                 metadata.BannedByTelegramUserId,
-                bannedByPlayer?.TelegramUsername);
+                bannedByPlayer?.TelegramUsername,
+                metadata.BannedByDisplayName);
         }
 
         var cardHtml = BanInfoCardFormatter.FormatHeaderHtml(

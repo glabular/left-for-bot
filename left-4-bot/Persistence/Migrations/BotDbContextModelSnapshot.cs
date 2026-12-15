@@ -26,6 +26,10 @@ namespace left_4_bot.Persistence.Migrations
                     b.Property<DateTimeOffset>("BannedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("BannedByDisplayName")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("BannedByTelegramUserId")
                         .HasColumnType("INTEGER");
 

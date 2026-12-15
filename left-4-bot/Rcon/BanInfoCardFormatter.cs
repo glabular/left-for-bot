@@ -64,15 +64,21 @@ public static class BanInfoCardFormatter
     }
 
     /// <summary>
-    /// Builds HTML for the «Кто забанил» value from a Telegram user id and optional stored username.
+    /// Builds HTML for the «Кто забанил» value from a Telegram user id, optional username, and optional display name.
     /// </summary>
     /// <param name="telegramUserId">Telegram user id of the operator; non-positive values yield <see langword="null"/>.</param>
     /// <param name="telegramUsername">Stored <c>@</c>username without the leading at-sign when known.</param>
+    /// <param name="bannedByDisplayName">
+    /// Snapshot of the operator display name at ban time when no username is available.
+    /// </param>
     /// <returns>
-    /// <c>@username</c>, a clickable <c>tg://user</c> link with the numeric id, or <see langword="null"/>
-    /// when the operator id is missing.
+    /// <c>@username</c> when known; otherwise a clickable <c>tg://user</c> link labelled with the
+    /// display name or numeric id; or <see langword="null"/> when the operator id is missing.
     /// </returns>
-    public static string? FormatBannedByHtml(long telegramUserId, string? telegramUsername)
+    public static string? FormatBannedByHtml(
+        long telegramUserId,
+        string? telegramUsername,
+        string? bannedByDisplayName = null)
     {
         if (telegramUserId <= 0)
         {
@@ -85,10 +91,12 @@ public static class BanInfoCardFormatter
             return "@" + StatReportFormatting.EscapeHtml(normalized);
         }
 
-        return
-            $"<a href=\"tg://user?id={telegramUserId.ToString(CultureInfo.InvariantCulture)}\">"
-            + telegramUserId.ToString(CultureInfo.InvariantCulture)
-            + "</a>";
+        var idText = telegramUserId.ToString(CultureInfo.InvariantCulture);
+        var label = !string.IsNullOrWhiteSpace(bannedByDisplayName)
+            ? StatReportFormatting.EscapeHtml(bannedByDisplayName.Trim())
+            : idText;
+
+        return $"<a href=\"tg://user?id={idText}\">{label}</a>";
     }
 
     /// <summary>

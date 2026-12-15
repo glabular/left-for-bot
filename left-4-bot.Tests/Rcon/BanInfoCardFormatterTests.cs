@@ -67,23 +67,46 @@ public sealed class BanInfoCardFormatterTests
     }
 
     [Theory]
-    [InlineData(0, "nick", null)]
-    [InlineData(-1, "nick", null)]
-    [InlineData(42, "moderator", "@moderator")]
-    [InlineData(42, "@moderator", "@moderator")]
-    public void FormatBannedByHtml_UsesUsernameOrReturnsNull(
+    [InlineData(0, "nick", "Name", null)]
+    [InlineData(-1, "nick", "Name", null)]
+    [InlineData(42, "moderator", "Ignored Name", "@moderator")]
+    [InlineData(42, "@moderator", "Ignored Name", "@moderator")]
+    public void FormatBannedByHtml_PrefersUsernameOverDisplayName(
         long telegramUserId,
         string? username,
+        string? displayName,
         string? expected)
     {
-        Assert.Equal(expected, BanInfoCardFormatter.FormatBannedByHtml(telegramUserId, username));
+        Assert.Equal(
+            expected,
+            BanInfoCardFormatter.FormatBannedByHtml(telegramUserId, username, displayName));
     }
 
     [Fact]
-    public void FormatBannedByHtml_WithoutUsername_UsesTelegramUserLink()
+    public void FormatBannedByHtml_WithoutUsername_UsesDisplayNameLink()
+    {
+        var html = BanInfoCardFormatter.FormatBannedByHtml(
+            99,
+            telegramUsername: null,
+            bannedByDisplayName: "Max Admin");
+        Assert.Equal("<a href=\"tg://user?id=99\">Max Admin</a>", html);
+    }
+
+    [Fact]
+    public void FormatBannedByHtml_WithoutUsernameOrDisplayName_UsesTelegramUserIdLink()
     {
         var html = BanInfoCardFormatter.FormatBannedByHtml(99, telegramUsername: null);
         Assert.Equal("<a href=\"tg://user?id=99\">99</a>", html);
+    }
+
+    [Fact]
+    public void FormatBannedByHtml_EscapesDisplayNameHtml()
+    {
+        var html = BanInfoCardFormatter.FormatBannedByHtml(
+            7,
+            telegramUsername: null,
+            bannedByDisplayName: "<b>x</b>");
+        Assert.Equal("<a href=\"tg://user?id=7\">&lt;b&gt;x&lt;/b&gt;</a>", html);
     }
 
     [Fact]

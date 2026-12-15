@@ -26,12 +26,17 @@ public sealed class BanMetadataService
     /// <param name="classicSteamId">Classic Steam ID of the banned account.</param>
     /// <param name="reason">Optional full reason text; whitespace-only becomes <see langword="null"/>.</param>
     /// <param name="bannedByTelegramUserId">Telegram user id of the operator.</param>
+    /// <param name="bannedByDisplayName">
+    /// Optional snapshot of the operator Telegram display name; whitespace-only becomes
+    /// <see langword="null"/> and values longer than 128 characters are truncated.
+    /// </param>
     /// <param name="cancellationToken">Token used to cancel the database write.</param>
     /// <returns><see langword="true"/> when the row was saved; otherwise <see langword="false"/>.</returns>
     public async Task<bool> UpsertAsync(
         string classicSteamId,
         string? reason,
         long bannedByTelegramUserId,
+        string? bannedByDisplayName,
         CancellationToken cancellationToken)
     {
         if (!TryNormalizeSteamId(classicSteamId, out var canonical))
@@ -43,6 +48,7 @@ public sealed class BanMetadataService
         }
 
         var normalizedReason = NormalizeReason(reason);
+        var normalizedDisplayName = NormalizeDisplayName(bannedByDisplayName);
 
         try
         {
@@ -60,6 +66,7 @@ public sealed class BanMetadataService
                     ClassicSteamId = canonical,
                     Reason = normalizedReason,
                     BannedByTelegramUserId = bannedByTelegramUserId,
+                    BannedByDisplayName = normalizedDisplayName,
                     BannedAt = DateTimeOffset.UtcNow,
                 });
             }
@@ -67,6 +74,7 @@ public sealed class BanMetadataService
             {
                 existing.Reason = normalizedReason;
                 existing.BannedByTelegramUserId = bannedByTelegramUserId;
+                existing.BannedByDisplayName = normalizedDisplayName;
                 existing.BannedAt = DateTimeOffset.UtcNow;
             }
 
@@ -186,5 +194,16 @@ public sealed class BanMetadataService
         }
 
         return reason.Trim();
+    }
+
+    private static string? NormalizeDisplayName(string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            return null;
+        }
+
+        var trimmed = displayName.Trim();
+        return trimmed.Length <= 128 ? trimmed : trimmed[..128];
     }
 }

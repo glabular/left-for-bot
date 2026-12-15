@@ -24,6 +24,11 @@ public sealed class BanMetadata
     public long BannedByTelegramUserId { get; set; }
 
     /// <summary>
+    /// Snapshot of the operator Telegram display name at ban time (first and last name).
+    /// </summary>
+    public string? BannedByDisplayName { get; set; }
+
+    /// <summary>
     /// UTC instant when the bot recorded or replaced this metadata after a confirmed ban.
     /// </summary>
     public DateTimeOffset BannedAt { get; set; }
