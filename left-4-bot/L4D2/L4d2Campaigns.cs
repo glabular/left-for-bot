@@ -1,7 +1,15 @@
 ﻿namespace left_4_bot.L4D2;
 
+/// <summary>
+/// Holds the static list of official Left 4 Dead 2 campaigns known to the bot.
+/// </summary>
 public static class L4d2Campaigns
 {
+    /// <summary>
+    /// The fixed list of official Left 4 Dead 2 campaigns. Each
+    /// <see cref="L4d2Campaign"/> entry carries the official English name and
+    /// the official Russian name.
+    /// </summary>
     public static readonly L4d2Campaign[] All =
     [
         new("Dead Center", "Вымерший центр"),
