@@ -140,6 +140,61 @@ public sealed class ServerBanServiceTests
         Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
     }
 
+    [Fact]
+    public async Task BanAsync_WhenAlreadyInListid_DoesNotSendBanid()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "0 STEAM_1:0:1 : permanent");
+
+        var service = CreateService(rcon);
+        var result = await service.BanAsync("STEAM_0:0:1", CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("уже в бане", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["listid"], rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c.StartsWith("banid", StringComparison.Ordinal));
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+    }
+
+    [Fact]
+    public async Task BanAsync_WhenReplyLooksAlreadyBannedButListidMissing_DoesNotClaimAlreadyBanned()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "UserID list empty.");
+        rcon.Enqueue(true, "Player already banned / уже в списке.");
+        rcon.Enqueue(true, "UserID list empty.");
+
+        var service = CreateService(rcon);
+        var result = await service.BanAsync("STEAM_1:0:1", CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("не подтверждён", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("уже в бане", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            ["listid", "banid 0 STEAM_1:0:1 kick", "listid"],
+            rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+    }
+
+    [Fact]
+    public async Task BanAsync_WhenReplyLooksAlreadyBannedButListidConfirms_WritesId()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "UserID list empty.");
+        rcon.Enqueue(true, "Player already banned / уже в списке.");
+        rcon.Enqueue(true, "0 STEAM_1:0:1 : permanent");
+        rcon.Enqueue(true, "Wrote banned_user.cfg");
+
+        var service = CreateService(rcon);
+        var result = await service.BanAsync("STEAM_1:0:1", CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(ServerBanPersistStatus.WriteCommandSucceeded, result.PersistStatus);
+        Assert.Equal(
+            ["listid", "banid 0 STEAM_1:0:1 kick", "listid", "writeid"],
+            rcon.Commands);
+    }
+
     private static ServerBanService CreateService(RecordingRconExecutor rcon) =>
         new(rcon, NullLogger<ServerBanService>.Instance);
 }

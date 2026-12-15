@@ -110,13 +110,6 @@ public sealed partial class ServerBanService
                 return new ServerBanActionResult(false, ban.Message);
             }
 
-            if (LooksAlreadyBanned(ban.Message))
-            {
-                return new ServerBanActionResult(
-                    false,
-                    "Этот игрок уже в бане на сервере. Снимите бан через /unban.");
-            }
-
             var afterBan = await ReadBanListUnderLockAsync(cancellationToken);
             if (!afterBan.IsSuccess)
             {
@@ -389,17 +382,6 @@ public sealed partial class ServerBanService
 
         commandArgument = canonical;
         return true;
-    }
-
-    private static bool LooksAlreadyBanned(string response)
-    {
-        if (string.IsNullOrWhiteSpace(response))
-        {
-            return false;
-        }
-
-        return response.Contains("already", StringComparison.OrdinalIgnoreCase)
-            || response.Contains("уже", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool LooksRemoveFailed(string response)
