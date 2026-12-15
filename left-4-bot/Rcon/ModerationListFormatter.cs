@@ -16,7 +16,8 @@ public static class ModerationListFormatter
     private const string UnbanListHeader = "<b>Забаненные на сервере</b>";
     private const string UnbanListContinuationHeader = "<b>Забаненные на сервере</b> (продолжение)";
     private const string UnbanListFooter =
-        "Снять бан: <code>/unban N</code> или <code>/unban &lt;Steam&gt;</code>. "
+        "Подробная карточка: <code>/unban info N</code>\n"
+        + "Снять бан: <code>/unban N</code> или <code>/unban &lt;Steam&gt;</code>\n"
         + "После разбана список нужно запросить снова.";
 
     /// <summary>
@@ -38,7 +39,9 @@ public static class ModerationListFormatter
         }
 
         builder.AppendLine();
-        builder.Append("Отправьте <code>/ban N</code> или <code>/ban &lt;Steam&gt;</code>, чтобы навсегда забанить игрока на сервере.");
+        builder.Append(
+            "Отправьте <code>/ban N</code> или <code>/ban &lt;Steam&gt;</code>, чтобы навсегда забанить. "
+            + "Причину можно добавить после цели: <code>/ban 5 токсик</code>.");
 
         return TruncateForTelegram(builder.ToString().TrimEnd());
     }
@@ -186,10 +189,19 @@ public static class ModerationListFormatter
         builder.Append(". ");
         builder.Append(FormatClickableName(entry.DisplayName, entry.ClassicSteamId));
 
-        if (!string.IsNullOrWhiteSpace(entry.DurationLabel))
+        var duration = BanInfoCardFormatter.FormatDurationForDisplay(entry.DurationLabel);
+        if (duration is not null)
+        {
+            builder.Append(" [");
+            builder.Append(StatReportFormatting.EscapeHtml(duration));
+            builder.Append(']');
+        }
+
+        var preview = BanReasonPreview.Truncate(entry.Reason);
+        if (preview is not null)
         {
             builder.Append(" — ");
-            builder.Append(StatReportFormatting.EscapeHtml(entry.DurationLabel));
+            builder.Append(StatReportFormatting.EscapeHtml(preview));
         }
 
         return builder.ToString();

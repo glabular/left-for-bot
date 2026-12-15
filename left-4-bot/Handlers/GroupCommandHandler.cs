@@ -1,4 +1,4 @@
-﻿using left_4_bot.Call;
+using left_4_bot.Call;
 using left_4_bot.L4D2;
 using left_4_bot.Persistence;
 using left_4_bot.Rcon;
@@ -42,9 +42,10 @@ public sealed class GroupCommandHandler
         /server — подсказка как прописать сервер в игре.
         /restart да | /restart yes — перезагрузить сервер.
         /ban — игроки за последние 24 часа которых можно забанить.
-        /ban N | /ban &lt;Steam&gt; — навсегда забанить.
+        /ban N | /ban &lt;Steam&gt; [причина] — навсегда забанить.
         /unban — список банов на сервере.
         /unban N — снять бан с номером N.
+        /unban info N | /unban info &lt;Steam&gt; — карточка бана.
         /unban &lt;Steam&gt; — снять бан по Steam.
         /ban ? | /unban ? — подробная справка по бану/разбану.        
 
@@ -181,9 +182,12 @@ public sealed class GroupCommandHandler
 
         /ban — список игроков за последние 24 часа
         /ban N — навсегда забанить игрока с номером N из этого списка
+        /ban N причина — то же, с причиной
         /ban &lt;Steam&gt; — забанить по ссылке или Steam ID
+        /ban &lt;Steam&gt; причина — то же, с причиной
         /ban ? — эта справка
 
+        Причина пишется через пробел после цели, длина — как позволит Telegram.
         Steam: ссылка на профиль, 7656119… или STEAM_1:1:…
         Снять бан: /unban
         """;
@@ -194,10 +198,13 @@ public sealed class GroupCommandHandler
 
         /unban — список забаненных на сервере
         /unban N — снять бан с номером N из последнего списка
+        /unban info N — карточка бана из последнего списка
+        /unban info &lt;Steam&gt; — карточка по Steam
         /unban &lt;Steam&gt; — снять бан по ссылке или Steam ID
         /unban ? — эта справка
 
         После /unban N список нужно запросить снова (бот может сделать это сам).
+        /unban info список не расходует.
         Steam: ссылка на профиль, 7656119… или STEAM_1:1:…
         """;
 
@@ -220,6 +227,7 @@ public sealed class GroupCommandHandler
     private readonly ServerBanService _serverBan;
     private readonly PlayerModerationSelectionStore _moderationSelection;
     private readonly SteamIdResolveService _steamIdResolve;
+    private readonly BanMetadataService _banMetadata;
     private readonly ILogger<GroupCommandHandler> _logger;
 
     public GroupCommandHandler(
@@ -242,6 +250,7 @@ public sealed class GroupCommandHandler
         ServerBanService serverBan,
         PlayerModerationSelectionStore moderationSelection,
         SteamIdResolveService steamIdResolve,
+        BanMetadataService banMetadata,
         ILogger<GroupCommandHandler> logger)
     {
         _goldenPool = goldenPool;
@@ -263,6 +272,7 @@ public sealed class GroupCommandHandler
         _serverBan = serverBan;
         _moderationSelection = moderationSelection;
         _steamIdResolve = steamIdResolve;
+        _banMetadata = banMetadata;
         _logger = logger;
     }
 
@@ -808,13 +818,23 @@ public sealed class GroupCommandHandler
             return;
         }
 
-        if (TryParseOneBasedIndex(trimmed, out var index))
+        if (!BanCommandArgsParser.TrySplitTargetAndReason(trimmed, out var target, out var reason))
         {
-            await BanByListIndexAsync(bot, message, index, cancellationToken);
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Неверный параметр.\n\n" + BanHelpText,
+                parseMode: ParseMode.Html,
+                cancellationToken: cancellationToken);
             return;
         }
 
-        var resolved = await _steamIdResolve.TryResolveClassicAsync(trimmed, cancellationToken);
+        if (TryParseOneBasedIndex(target, out var index))
+        {
+            await BanByListIndexAsync(bot, message, index, reason, cancellationToken);
+            return;
+        }
+
+        var resolved = await _steamIdResolve.TryResolveClassicAsync(target, cancellationToken);
         if (!resolved.IsSuccess || resolved.ClassicSteamId is null)
         {
             await bot.SendMessage(
@@ -828,13 +848,14 @@ public sealed class GroupCommandHandler
             return;
         }
 
-        await BanBySteamIdAsync(bot, message, resolved.ClassicSteamId, cancellationToken);
+        await BanBySteamIdAsync(bot, message, resolved.ClassicSteamId, reason, cancellationToken);
     }
 
     private async Task BanByListIndexAsync(
         ITelegramBotClient bot,
         Message message,
         int index,
+        string? reason,
         CancellationToken cancellationToken)
     {
         if (!_moderationSelection.TryGetBanCandidate(index, out var candidate, out var selectionError)
@@ -852,6 +873,7 @@ public sealed class GroupCommandHandler
             message,
             candidate.Name,
             candidate.ClassicSteamId,
+            reason,
             cancellationToken);
     }
 
@@ -859,6 +881,7 @@ public sealed class GroupCommandHandler
         ITelegramBotClient bot,
         Message message,
         string classicSteamId,
+        string? reason,
         CancellationToken cancellationToken)
     {
         if (IsPrioritySteamId(classicSteamId))
@@ -871,7 +894,7 @@ public sealed class GroupCommandHandler
         }
 
         var displayName = await ResolveDisplayNameAsync(classicSteamId, cancellationToken);
-        await ExecuteBanAsync(bot, message, displayName, classicSteamId, cancellationToken);
+        await ExecuteBanAsync(bot, message, displayName, classicSteamId, reason, cancellationToken);
     }
 
     private async Task ExecuteBanAsync(
@@ -879,6 +902,7 @@ public sealed class GroupCommandHandler
         Message message,
         string displayName,
         string classicSteamId,
+        string? reason,
         CancellationToken cancellationToken)
     {
         _logger.LogInformation(
@@ -898,6 +922,20 @@ public sealed class GroupCommandHandler
         var reply = FormatBanActionReply(
             result,
             successHtml: ModerationListFormatter.FormatBanSuccess(displayName, classicSteamId));
+
+        if (result.IsSuccess)
+        {
+            var saved = await _banMetadata.UpsertAsync(
+                classicSteamId,
+                reason,
+                bannedByTelegramUserId: message.From?.Id ?? 0,
+                cancellationToken);
+
+            if (!saved)
+            {
+                reply += "\nНе удалось сохранить заметку о бане в базе бота.";
+            }
+        }
 
         await bot.SendMessage(
             message.Chat.Id,
@@ -989,6 +1027,13 @@ public sealed class GroupCommandHandler
             return;
         }
 
+        if (BanCommandArgsParser.TrySplitTargetAndReason(trimmed, out var head, out var infoArgs)
+            && head.Equals("info", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleUnbanInfoAsync(bot, message, infoArgs ?? string.Empty, cancellationToken);
+            return;
+        }
+
         if (TryParseOneBasedIndex(trimmed, out var index))
         {
             await UnbanByListIndexAsync(bot, message, index, cancellationToken);
@@ -1016,6 +1061,151 @@ public sealed class GroupCommandHandler
             displayName,
             resolved.ClassicSteamId,
             cancellationToken);
+    }
+
+    private async Task HandleUnbanInfoAsync(
+        ITelegramBotClient bot,
+        Message message,
+        string infoArgs,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(infoArgs))
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Укажите номер или Steam.\n\n" + UnbanHelpText,
+                parseMode: ParseMode.Html,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (TryParseOneBasedIndex(infoArgs, out var index))
+        {
+            if (!_moderationSelection.TryGetUnbanEntry(
+                    message.Chat.Id,
+                    index,
+                    out var entry,
+                    out var status,
+                    out var selectionError)
+                || entry is null)
+            {
+                var hint = status is UnbanListLookupStatus.AlreadyUsed
+                    or UnbanListLookupStatus.Missing
+                    or UnbanListLookupStatus.Expired
+                    ? selectionError
+                        + " Отправьте /unban без параметров или /unban info <Steam>."
+                    : selectionError;
+
+                await bot.SendMessage(
+                    message.Chat.Id,
+                    hint,
+                    cancellationToken: cancellationToken);
+                return;
+            }
+
+            await SendBanInfoCardAsync(
+                bot,
+                message,
+                entry.DisplayName,
+                entry.ClassicSteamId,
+                cancellationToken);
+            return;
+        }
+
+        var resolved = await _steamIdResolve.TryResolveClassicAsync(infoArgs, cancellationToken);
+        if (!resolved.IsSuccess || resolved.ClassicSteamId is null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                string.IsNullOrWhiteSpace(resolved.ErrorMessage)
+                    ? "Неверный параметр.\n\n" + UnbanHelpText
+                    : resolved.ErrorMessage + "\n\n" + UnbanHelpText,
+                parseMode: ParseMode.Html,
+                linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var displayName = await ResolveDisplayNameAsync(resolved.ClassicSteamId, cancellationToken);
+        await SendBanInfoCardAsync(
+            bot,
+            message,
+            displayName,
+            resolved.ClassicSteamId,
+            cancellationToken);
+    }
+
+    private async Task SendBanInfoCardAsync(
+        ITelegramBotClient bot,
+        Message message,
+        string displayName,
+        string classicSteamId,
+        CancellationToken cancellationToken)
+    {
+        var (isSuccess, listError, entries) = await _serverBan.GetBanListAsync(cancellationToken);
+        if (!isSuccess)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                listError,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var liveEntry = entries.FirstOrDefault(e =>
+            string.Equals(e.ClassicSteamId, classicSteamId, StringComparison.Ordinal)
+            || (SteamIdConverter.TryToCanonicalClassic(classicSteamId, out var canonical)
+                && string.Equals(e.ClassicSteamId, canonical, StringComparison.Ordinal)));
+
+        if (liveEntry is null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Этот игрок сейчас не в бане на сервере.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        IReadOnlyDictionary<string, BanMetadata> metadataMap;
+        try
+        {
+            metadataMap = await _banMetadata.GetBySteamIdsAsync(
+                [liveEntry.ClassicSteamId],
+                cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            metadataMap = new Dictionary<string, BanMetadata>();
+        }
+
+        metadataMap.TryGetValue(liveEntry.ClassicSteamId, out var metadata);
+
+        string? bannedByHtml = null;
+        if (metadata is not null)
+        {
+            var bannedByPlayer = _playersService.FindByTelegramUserId(metadata.BannedByTelegramUserId);
+            bannedByHtml = BanInfoCardFormatter.FormatBannedByHtml(
+                metadata.BannedByTelegramUserId,
+                bannedByPlayer?.TelegramUsername);
+        }
+
+        var cardHtml = BanInfoCardFormatter.FormatHeaderHtml(
+            displayName,
+            liveEntry.ClassicSteamId,
+            liveEntry.DurationLabel,
+            metadata,
+            bannedByHtml);
+
+        await bot.SendMessage(
+            message.Chat.Id,
+            cardHtml,
+            parseMode: ParseMode.Html,
+            linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
+            cancellationToken: cancellationToken);
     }
 
     private async Task UnbanByListIndexAsync(
@@ -1095,6 +1285,15 @@ public sealed class GroupCommandHandler
             result,
             successHtml: ModerationListFormatter.FormatUnbanSuccess(displayName, classicSteamId));
 
+        if (result.IsSuccess)
+        {
+            var deleted = await _banMetadata.DeleteAsync(classicSteamId, cancellationToken);
+            if (!deleted)
+            {
+                reply += "\nНе удалось удалить заметку о бане в базе бота.";
+            }
+        }
+
         await bot.SendMessage(
             message.Chat.Id,
             reply,
@@ -1151,6 +1350,22 @@ public sealed class GroupCommandHandler
             // Persona names are optional for the list.
         }
 
+        IReadOnlyDictionary<string, BanMetadata> metadataBySteamId;
+        try
+        {
+            metadataBySteamId = await _banMetadata.GetBySteamIdsAsync(
+                entries.Select(e => e.ClassicSteamId).ToList(),
+                cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            metadataBySteamId = new Dictionary<string, BanMetadata>();
+        }
+
         var selection = entries
             .Select(e =>
             {
@@ -1160,10 +1375,13 @@ public sealed class GroupCommandHandler
                         ? persona
                         : e.ClassicSteamId;
 
+                metadataBySteamId.TryGetValue(e.ClassicSteamId, out var meta);
+
                 return new UnbanSelectionEntry(
                     e.ClassicSteamId,
                     name,
-                    e.DurationLabel);
+                    e.DurationLabel,
+                    meta?.Reason);
             })
             .ToList();
 

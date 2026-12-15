@@ -17,6 +17,34 @@ namespace left_4_bot.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.10");
 
+            modelBuilder.Entity("left_4_bot.Persistence.BanMetadata", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("BannedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("BannedByTelegramUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ClassicSteamId")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClassicSteamId")
+                        .IsUnique();
+
+                    b.ToTable("BanMetadata");
+                });
+
             modelBuilder.Entity("left_4_bot.Persistence.BotCommandUsage", b =>
                 {
                     b.Property<long>("Id")

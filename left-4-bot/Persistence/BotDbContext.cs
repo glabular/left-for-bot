@@ -17,6 +17,8 @@ public sealed class BotDbContext : DbContext
 
     public DbSet<BotCommandUsage> BotCommandUsages => Set<BotCommandUsage>();
 
+    public DbSet<BanMetadata> BanMetadata => Set<BanMetadata>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var player = modelBuilder.Entity<Player>();
@@ -47,5 +49,12 @@ public sealed class BotDbContext : DbContext
         usage.Property(u => u.Command).HasMaxLength(32).IsRequired();
         usage.HasIndex(u => new { u.TelegramUserId, u.Command });
         usage.HasIndex(u => u.CalledAt);
+
+        var banMetadata = modelBuilder.Entity<BanMetadata>();
+
+        banMetadata.HasKey(b => b.Id);
+        banMetadata.HasIndex(b => b.ClassicSteamId).IsUnique();
+        banMetadata.Property(b => b.ClassicSteamId).HasMaxLength(32).IsRequired();
+        banMetadata.Property(b => b.Reason);
     }
 }

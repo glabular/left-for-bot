@@ -19,6 +19,7 @@ public static class PersistenceServiceCollectionExtensions
 
         services.AddSingleton<PlayersService>();
         services.AddSingleton<BotCommandUsageService>();
+        services.AddSingleton<BanMetadataService>();
         // Market rollover and early-close stay in the repo but are not started:
         // they would poll SQLite every minute and force FTP log tailing until 20:00 MSK.
         services.AddSingleton<BettingService>();
