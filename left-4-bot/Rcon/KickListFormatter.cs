@@ -12,7 +12,7 @@ public static class KickListFormatter
     private const int MaxDisplayNameLength = 64;
 
     /// <summary>
-    /// Builds the kick roster message with 1-based numbers.
+    /// Builds the kick roster message with 1-based numbers and clickable Steam profile names.
     /// </summary>
     /// <param name="players">Kick candidates in display order.</param>
     /// <returns>HTML text for Telegram.</returns>
@@ -29,9 +29,10 @@ public static class KickListFormatter
             var player = players[i];
             builder.Append((i + 1).ToString(CultureInfo.InvariantCulture));
             builder.Append(". ");
-            builder.Append(StatReportFormatting.EscapeHtml(TruncateName(player.DisplayName)));
-            builder.Append(" — ");
-            builder.Append(StatReportFormatting.EscapeHtml(player.ClassicSteamId));
+            builder.Append(
+                ModerationListFormatter.FormatClickableName(
+                    TruncateName(player.DisplayName),
+                    player.ClassicSteamId));
             builder.AppendLine();
         }
 
@@ -46,19 +47,27 @@ public static class KickListFormatter
     /// </summary>
     /// <param name="displayName">In-game name shown as the link text.</param>
     /// <param name="classicSteamId">Classic Steam ID used to build the profile URL.</param>
+    /// <param name="rconDetail">Optional RCON response text appended before the refresh tip.</param>
     /// <returns>HTML text for Telegram.</returns>
-    public static string FormatSuccess(string displayName, string classicSteamId)
+    public static string FormatSuccess(
+        string displayName,
+        string classicSteamId,
+        string? rconDetail = null)
     {
         var clickable = ModerationListFormatter.FormatClickableName(
             TruncateName(displayName),
             classicSteamId);
 
-        return
-            "Готово.\n\n"
-            + "Кикнут: "
-            + clickable
-            + "\nБан: 1 минута\n\n"
-            + "Чтобы кикнуть ещё запроси новый список: /kick.";
+        var text = "Кикнут: " + clickable;
+
+        if (!string.IsNullOrWhiteSpace(rconDetail))
+        {
+            text += "\n" + StatReportFormatting.EscapeHtml(rconDetail.Trim());
+        }
+
+        return text
+            + "\nБан: 1 минута"
+            + "\n\nЧтобы кикнуть ещё запроси новый список: /kick.";
     }
 
     /// <summary>

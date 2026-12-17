@@ -1751,14 +1751,14 @@ public sealed class GroupCommandHandler
             return;
         }
 
-        var successHtml = KickListFormatter.FormatSuccess(live.Name, entry.ClassicSteamId);
-        var reply = string.IsNullOrWhiteSpace(result.Message)
-            ? successHtml
-            : successHtml + "\n" + StatReportFormatting.EscapeHtml(result.Message.Trim());
+        var successHtml = KickListFormatter.FormatSuccess(
+            live.Name,
+            entry.ClassicSteamId,
+            result.Message);
 
         await bot.SendMessage(
             message.Chat.Id,
-            reply,
+            successHtml,
             parseMode: ParseMode.Html,
             linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
             cancellationToken: cancellationToken);
