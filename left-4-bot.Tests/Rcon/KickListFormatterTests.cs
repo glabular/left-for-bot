@@ -1,0 +1,47 @@
+using left_4_bot.Rcon;
+
+namespace left_4_bot.Tests.Rcon;
+
+public sealed class KickListFormatterTests
+{
+    [Fact]
+    public void FormatRoster_UsesApprovedCopyAndNumbers()
+    {
+        var html = KickListFormatter.FormatRoster(
+        [
+            new KickSelectionEntry("STEAM_1:0:48120391", "ToxicDuck"),
+            new KickSelectionEntry("STEAM_1:1:90211457", "noob_slayer"),
+        ]);
+
+        Assert.Contains("Игроки на сервере которых можно кикнуть:", html, StringComparison.Ordinal);
+        Assert.Contains("1. ToxicDuck — STEAM_1:0:48120391", html, StringComparison.Ordinal);
+        Assert.Contains("2. noob_slayer — STEAM_1:1:90211457", html, StringComparison.Ordinal);
+        Assert.Contains("Использование: /kick N", html, StringComparison.Ordinal);
+        Assert.Contains("Список действует 2 минуты.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Ответь reply", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Кик + бан", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FormatSuccess_UsesClickableNameWithoutRawSteamLine()
+    {
+        var html = KickListFormatter.FormatSuccess("ToxicDuck", "STEAM_1:0:48120391");
+
+        Assert.StartsWith("Готово.", html, StringComparison.Ordinal);
+        Assert.Contains("Кикнут:", html, StringComparison.Ordinal);
+        Assert.Contains("steamcommunity.com/profiles/", html, StringComparison.Ordinal);
+        Assert.Contains(">ToxicDuck</a>", html, StringComparison.Ordinal);
+        Assert.Contains("Бан: 1 минута", html, StringComparison.Ordinal);
+        Assert.Contains("Чтобы кикнуть ещё запроси новый список: /kick.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Steam ID:", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("STEAM_1:0:48120391", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FormatListAlreadyUsedRefresh_MatchesApprovedCopy()
+    {
+        Assert.Equal(
+            "Список уже использован.\nЗапрашиваю новый.",
+            KickListFormatter.FormatListAlreadyUsedRefresh());
+    }
+}

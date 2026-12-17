@@ -43,11 +43,13 @@ public sealed class GroupCommandHandler
         /restart да | /restart yes — перезагрузить сервер.
         /ban — игроки за последние 24 часа которых можно забанить.
         /ban N | /ban &lt;Steam&gt; [причина] — навсегда забанить.
+        /kick — список игроков, которых можно кикнуть.
+        /kick N — кик.
         /unban — список банов на сервере.
         /unban N — снять бан с номером N.
         /unban info N | /unban info &lt;Steam&gt; — карточка бана.
         /unban &lt;Steam&gt; — снять бан по Steam.
-        /ban ? | /unban ? — подробная справка по бану/разбану.        
+        /ban ? | /unban ? | /kick ? — подробная справка.
 
         🔎 <b>Проверка игроков</b>
         Проверка часов и наличия VAC-блокировок
@@ -208,6 +210,20 @@ public sealed class GroupCommandHandler
         Steam: ссылка на профиль, 7656119… или STEAM_1:1:…
         """;
 
+    private const string KickHelpText =
+        """
+        <b>Кик игроков</b>
+
+        /kick — список игроков на сервере, которых можно кикнуть
+        /kick N — кик N игрока, где N это номер из списка
+        /kick ? — эта справка
+
+        Список действует 2 минуты. После /kick N запросите список снова.
+        """;
+
+    private const string KickAccessDeniedText =
+        "Команда /kick доступна только приоритетным игрокам с привязкой /link.";
+
     private readonly GoldenPoolService _goldenPool;
     private readonly GoldenPoolEditLimiter _editLimiter;
     private readonly CallListService _callList;
@@ -226,6 +242,7 @@ public sealed class GroupCommandHandler
     private readonly RecentPlayersService _recentPlayers;
     private readonly ServerBanService _serverBan;
     private readonly PlayerModerationSelectionStore _moderationSelection;
+    private readonly KickSelectionStore _kickSelection;
     private readonly SteamIdResolveService _steamIdResolve;
     private readonly BanMetadataService _banMetadata;
     private readonly ILogger<GroupCommandHandler> _logger;
@@ -249,6 +266,7 @@ public sealed class GroupCommandHandler
         RecentPlayersService recentPlayers,
         ServerBanService serverBan,
         PlayerModerationSelectionStore moderationSelection,
+        KickSelectionStore kickSelection,
         SteamIdResolveService steamIdResolve,
         BanMetadataService banMetadata,
         ILogger<GroupCommandHandler> logger)
@@ -271,6 +289,7 @@ public sealed class GroupCommandHandler
         _recentPlayers = recentPlayers;
         _serverBan = serverBan;
         _moderationSelection = moderationSelection;
+        _kickSelection = kickSelection;
         _steamIdResolve = steamIdResolve;
         _banMetadata = banMetadata;
         _logger = logger;
@@ -325,6 +344,10 @@ public sealed class GroupCommandHandler
 
             case "unban":
                 await HandleUnbanAsync(bot, message, args, cancellationToken);
+                break;
+
+            case "kick":
+                await HandleKickAsync(bot, message, args, cancellationToken);
                 break;
 
             case "server":
@@ -1419,6 +1442,376 @@ public sealed class GroupCommandHandler
                 linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
                 cancellationToken: cancellationToken);
         }
+    }
+
+    private async Task HandleKickAsync(
+        ITelegramBotClient bot,
+        Message message,
+        string args,
+        CancellationToken cancellationToken)
+    {
+        if (!IsKickOperator(message))
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                KickAccessDeniedText,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var trimmed = args.Trim();
+
+        if (trimmed.Equals("?", StringComparison.Ordinal))
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                KickHelpText,
+                parseMode: ParseMode.Html,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            await HandleKickListAsync(bot, message, cancellationToken);
+            return;
+        }
+
+        if (!TryParseOneBasedIndex(trimmed, out var index))
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Неверный параметр.\n\n" + KickHelpText,
+                parseMode: ParseMode.Html,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        await KickByListIndexAsync(bot, message, index, cancellationToken);
+    }
+
+    private async Task HandleKickListAsync(
+        ITelegramBotClient bot,
+        Message message,
+        CancellationToken cancellationToken)
+    {
+        var configError = _serverRcon.GetConfigurationError();
+        if (configError is not null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                configError,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var operatorId = message.From?.Id;
+        if (operatorId is null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                KickAccessDeniedText,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var status = await _serverRcon.TryExecuteAsync("status", cancellationToken);
+        if (!status.IsSuccess)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                status.Message,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var parsed = ModerationStatusPlayerParser.ParseDetailed(status.Message);
+
+        if (!parsed.IsReliable)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                parsed.ErrorMessage ?? "Не удалось разобрать status.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        IReadOnlySet<string> priorityIds;
+
+        try
+        {
+            priorityIds = _playersService.GetPrioritySteamIds();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load priority Steam IDs for /kick");
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Не удалось проверить приоритетный список. Кик отменён.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var candidates = new List<KickSelectionEntry>();
+
+        foreach (var player in parsed.Players)
+        {
+            if (IsPriorityCanonical(player.ClassicSteamId, priorityIds))
+            {
+                continue;
+            }
+
+            candidates.Add(new KickSelectionEntry(player.ClassicSteamId, player.Name));
+        }
+
+        if (candidates.Count == 0)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "На сервере нет игроков, которых можно кикнуть.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var entriesByNumber = new Dictionary<int, KickSelectionEntry>();
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            entriesByNumber[i + 1] = candidates[i];
+        }
+
+        await bot.SendMessage(
+            message.Chat.Id,
+            KickListFormatter.FormatRoster(candidates),
+            parseMode: ParseMode.Html,
+            linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
+            cancellationToken: cancellationToken);
+
+        _kickSelection.SetEntries(message.Chat.Id, entriesByNumber);
+    }
+
+    private async Task KickByListIndexAsync(
+        ITelegramBotClient bot,
+        Message message,
+        int index,
+        CancellationToken cancellationToken)
+    {
+        var operatorId = message.From?.Id;
+
+        if (operatorId is null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                KickAccessDeniedText,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (!_kickSelection.TryClaim(
+                message.Chat.Id,
+                index,
+                out var entry,
+                out var status,
+                out var selectionError))
+        {
+            if (status is KickListLookupStatus.AlreadyUsed or KickListLookupStatus.Expired)
+            {
+                await bot.SendMessage(
+                    message.Chat.Id,
+                    status == KickListLookupStatus.AlreadyUsed
+                        ? KickListFormatter.FormatListAlreadyUsedRefresh()
+                        : KickListFormatter.FormatListExpiredRefresh(),
+                    cancellationToken: cancellationToken);
+                await HandleKickListAsync(bot, message, cancellationToken);
+                return;
+            }
+
+            await bot.SendMessage(
+                message.Chat.Id,
+                selectionError,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (entry is null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Не удалось выбрать игрока из списка.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        IReadOnlySet<string> priorityIds;
+
+        try
+        {
+            priorityIds = _playersService.GetPrioritySteamIds();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load priority Steam IDs before /kick N");
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Не удалось проверить приоритетный список. Кик отменён.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (IsPriorityCanonical(entry.ClassicSteamId, priorityIds))
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Этого игрока нельзя кикнуть: он в приоритетном списке.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var configError = _serverRcon.GetConfigurationError();
+
+        if (configError is not null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                configError,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var statusResult = await _serverRcon.TryExecuteAsync("status", cancellationToken);
+
+        if (!statusResult.IsSuccess)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                statusResult.Message,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var parsed = ModerationStatusPlayerParser.ParseDetailed(statusResult.Message);
+
+        if (!parsed.IsReliable)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                parsed.ErrorMessage ?? "Не удалось разобрать status.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var matchCount = ModerationStatusPlayerParser.CountByCanonicalSteamId(
+            parsed.Players,
+            entry.ClassicSteamId);
+
+        if (matchCount == 0)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Игрок уже не на сервере. Запросите новый список: /kick.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        if (matchCount > 1)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "В status несколько одинаковых Steam ID. Кик отменён.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var live = ModerationStatusPlayerParser.FindUniqueByCanonicalSteamId(
+            parsed.Players,
+            entry.ClassicSteamId);
+        if (live is null)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                "Игрок уже не на сервере. Запросите новый список: /kick.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        _logger.LogInformation(
+            "Kick requested in chat {ChatId} by user {TelegramUserId} -> {SteamId}",
+            message.Chat.Id,
+            operatorId.Value,
+            entry.ClassicSteamId);
+
+        var result = await _serverBan.BanOneMinuteAsync(entry.ClassicSteamId, cancellationToken);
+
+        if (!result.IsSuccess)
+        {
+            await bot.SendMessage(
+                message.Chat.Id,
+                result.Message,
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var successHtml = KickListFormatter.FormatSuccess(live.Name, entry.ClassicSteamId);
+        var reply = string.IsNullOrWhiteSpace(result.Message)
+            ? successHtml
+            : successHtml + "\n" + StatReportFormatting.EscapeHtml(result.Message.Trim());
+
+        await bot.SendMessage(
+            message.Chat.Id,
+            reply,
+            parseMode: ParseMode.Html,
+            linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
+            cancellationToken: cancellationToken);
+    }
+
+    private bool IsKickOperator(Message message)
+    {
+        var userId = message.From?.Id;
+        if (userId is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var player = _playersService.FindByTelegramUserId(userId.Value);
+
+            return player is { IsPriority: true };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Failed to resolve kick access for Telegram user {TelegramUserId}",
+                userId.Value);
+
+            return false;
+        }
+    }
+
+    private static bool IsPriorityCanonical(
+        string classicSteamId,
+        IReadOnlySet<string> priorityIds)
+    {
+        if (!SteamIdConverter.TryToCanonicalClassic(classicSteamId, out var canonical))
+        {
+            canonical = classicSteamId;
+        }
+
+        foreach (var priorityId in priorityIds)
+        {
+            if (!SteamIdConverter.TryToCanonicalClassic(priorityId, out var priorityCanonical))
+            {
+                priorityCanonical = priorityId;
+            }
+
+            if (string.Equals(canonical, priorityCanonical, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string FormatBanActionReply(ServerBanActionResult result, string successHtml)

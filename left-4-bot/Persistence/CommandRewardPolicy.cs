@@ -18,6 +18,7 @@ public static class CommandRewardPolicy
         ["bet"] = 0,
         ["ban"] = 0,
         ["unban"] = 0,
+        ["kick"] = 0,
 
         ["map"] = ToteEconomy.CommandRewardTabs,
         ["favmaps"] = ToteEconomy.CommandRewardTabs,

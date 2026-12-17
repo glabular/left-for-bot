@@ -15,6 +15,7 @@ public static class RconServiceCollectionExtensions
         services.AddSingleton<ServerRestartService>();
         services.AddSingleton<ServerBanService>();
         services.AddSingleton<PlayerModerationSelectionStore>();
+        services.AddSingleton<KickSelectionStore>();
 
         return services;
     }
