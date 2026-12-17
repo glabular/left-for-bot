@@ -135,7 +135,8 @@ public sealed partial class ServerBanService
                     "Команда бана отправлена, но игрок не появился в listid. Бан не подтверждён.");
             }
 
-            if (!IsPermanentDuration(confirmed.DurationLabel))
+            if (ServerBanDurationClassifier.Classify(confirmed.DurationLabel)
+                != ServerBanDurationKind.Permanent)
             {
                 _logger.LogWarning(
                     "Ban for {SteamId} is present but not permanent: {Duration}",
@@ -179,7 +180,144 @@ public sealed partial class ServerBanService
     }
 
     /// <summary>
-    /// Removes a ban by Steam ID after a fresh <c>listid</c> lookup, confirms removal, then requests <c>writeid</c>.
+    /// Applies a one-minute Steam ID ban with an immediate kick, confirms a finite timed row in
+    /// <c>listid</c>, and checks whether the player left <c>status</c>.
+    /// Does not call <c>writeid</c>, so <c>banned_user.cfg</c> is not rewritten.
+    /// </summary>
+    /// <param name="classicSteamId">Classic Steam ID of the target player.</param>
+    /// <param name="cancellationToken">Token used to cancel the RCON sequence.</param>
+    /// <returns>
+    /// Success when a timed ban for the same Steam ID is confirmed in <c>listid</c>;
+    /// <see cref="ServerBanPersistStatus.None"/> because no disk persist step runs.
+    /// </returns>
+    public async Task<ServerBanActionResult> BanOneMinuteAsync(
+        string classicSteamId,
+        CancellationToken cancellationToken)
+    {
+        var configError = _rcon.GetConfigurationError();
+
+        if (configError is not null)
+        {
+            return new ServerBanActionResult(false, configError);
+        }
+
+        if (!TryNormalizeTargetSteamId(classicSteamId, out var canonical, out var banIdArgument))
+        {
+            return new ServerBanActionResult(false, "Некорректный Steam ID.");
+        }
+
+        if (!await _mutex.WaitAsync(0, cancellationToken))
+        {
+            return new ServerBanActionResult(
+                false,
+                "Уже выполняется другая команда бана/разбана. Подождите.");
+        }
+
+        try
+        {
+            _logger.LogInformation(
+                "One-minute ban requested for {SteamId}",
+                canonical);
+
+            var existing = await ReadBanListUnderLockAsync(cancellationToken);
+
+            if (!existing.IsSuccess)
+            {
+                return new ServerBanActionResult(false, existing.Message);
+            }
+
+            if (FindExactBan(existing.Entries, canonical) is not null)
+            {
+                return new ServerBanActionResult(
+                    false,
+                    "Этот игрок уже в бане на сервере.");
+            }
+
+            var banCommand = string.Create(
+                CultureInfo.InvariantCulture,
+                $"banid 1 {banIdArgument} kick");
+
+            var ban = await _rcon.TryExecuteAsync(banCommand, cancellationToken);
+
+            if (!ban.IsSuccess)
+            {
+                _logger.LogWarning(
+                    "One-minute ban RCON failed for {SteamId}: {Error}",
+                    canonical,
+                    ban.Message);
+                return new ServerBanActionResult(false, ban.Message);
+            }
+
+            var afterBan = await ReadBanListUnderLockAsync(cancellationToken);
+
+            if (!afterBan.IsSuccess)
+            {
+                _logger.LogWarning(
+                    "One-minute ban sent for {SteamId}, but listid confirmation failed: {Error}",
+                    canonical,
+                    afterBan.Message);
+                return new ServerBanActionResult(
+                    false,
+                    "Команда минутного бана отправлена, но не удалось подтвердить результат по listid.\n"
+                    + afterBan.Message
+                    + "\nНе повторяйте команду, пока не будет ясно состояние списка.");
+            }
+
+            var confirmed = FindExactBan(afterBan.Entries, canonical);
+
+            if (confirmed is null)
+            {
+                _logger.LogWarning(
+                    "One-minute ban sent for {SteamId}, but listid does not contain the target",
+                    canonical);
+                return new ServerBanActionResult(
+                    false,
+                    "Команда минутного бана отправлена, но игрок не появился в listid. Бан не подтверждён.");
+            }
+
+            if (ServerBanDurationClassifier.Classify(confirmed.DurationLabel)
+                != ServerBanDurationKind.Temporary)
+            {
+                _logger.LogWarning(
+                    "One-minute ban for {SteamId} is present but not temporary: {Duration}",
+                    canonical,
+                    confirmed.DurationLabel);
+                return new ServerBanActionResult(
+                    false,
+                    "Игрок появился в банлисте, но срок не временный. Минутный бан не подтверждён.");
+            }
+
+            var disconnectNote = await DescribeDisconnectConfirmationAsync(
+                canonical,
+                cancellationToken);
+
+            _logger.LogInformation(
+                "One-minute ban confirmed in memory for {SteamId}. {DisconnectNote}",
+                canonical,
+                disconnectNote);
+
+            var detail = string.IsNullOrWhiteSpace(ban.Message)
+                ? string.Empty
+                : ban.Message.Trim();
+
+            if (!string.IsNullOrWhiteSpace(disconnectNote))
+            {
+                detail = string.IsNullOrWhiteSpace(detail)
+                    ? disconnectNote
+                    : detail + "\n" + disconnectNote;
+            }
+
+            return new ServerBanActionResult(true, detail, ServerBanPersistStatus.None);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    /// <summary>
+    /// Removes a permanent ban by Steam ID after a fresh <c>listid</c> lookup, confirms removal,
+    /// then requests <c>writeid</c>. Temporary and unknown-duration bans are refused.
     /// Never sends <c>removeid</c> with a numeric slot.
     /// </summary>
     public async Task<ServerBanActionResult> UnbanBySteamIdAsync(
@@ -239,6 +377,22 @@ public sealed partial class ServerBanService
             }
 
             var target = matches[0];
+            var durationKind = ServerBanDurationClassifier.Classify(target.DurationLabel);
+
+            if (durationKind == ServerBanDurationKind.Temporary)
+            {
+                return new ServerBanActionResult(
+                    false,
+                    "Это временный бан — он истекает сам. Снятие через /unban отключено.");
+            }
+
+            if (durationKind != ServerBanDurationKind.Permanent)
+            {
+                return new ServerBanActionResult(
+                    false,
+                    "Срок бана неизвестен — разбан через бота отменён.");
+            }
+
             if (!ClassicSteamIdRegex.IsMatch(target.RawSteamId))
             {
                 return new ServerBanActionResult(
@@ -347,14 +501,42 @@ public sealed partial class ServerBanService
         return (ServerBanPersistStatus.WriteCommandSucceeded, write.Message);
     }
 
+    private async Task<string> DescribeDisconnectConfirmationAsync(
+        string canonicalSteamId,
+        CancellationToken cancellationToken)
+    {
+        var status = await _rcon.TryExecuteAsync("status", cancellationToken);
+        if (!status.IsSuccess)
+        {
+            return "Минутный бан подтверждён в listid, но не удалось проверить status: "
+                + status.Message;
+        }
+
+        var parsed = ModerationStatusPlayerParser.ParseDetailed(status.Message);
+
+        if (!parsed.IsReliable)
+        {
+            return "Минутный бан подтверждён в listid, но не удалось надёжно проверить status: "
+                + (parsed.ErrorMessage ?? "ответ status не разобран.");
+        }
+
+        var stillPresent = ModerationStatusPlayerParser.CountByCanonicalSteamId(
+            parsed.Players,
+            canonicalSteamId);
+
+        if (stillPresent > 0)
+        {
+            return "Минутный бан подтверждён в listid, но игрок всё ещё виден в status.";
+        }
+
+        return string.Empty;
+    }
+
     private static ServerBanListEntry? FindExactBan(
         IReadOnlyList<ServerBanListEntry> entries,
         string canonicalSteamId) =>
         entries.FirstOrDefault(e =>
             string.Equals(e.ClassicSteamId, canonicalSteamId, StringComparison.Ordinal));
-
-    private static bool IsPermanentDuration(string? durationLabel) =>
-        string.Equals(durationLabel, "навсегда", StringComparison.Ordinal);
 
     private static bool TryNormalizeTargetSteamId(
         string classicSteamId,

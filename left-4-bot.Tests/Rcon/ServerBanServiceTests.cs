@@ -195,6 +195,105 @@ public sealed class ServerBanServiceTests
             rcon.Commands);
     }
 
+    [Fact]
+    public async Task BanOneMinuteAsync_SendsBanidOne_WithoutWriteidOrRemoveid()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "UserID list empty.");
+        rcon.Enqueue(true, "Banid added.");
+        rcon.Enqueue(true, "0 STEAM_1:0:1 : 1.000 min");
+        rcon.Enqueue(
+            true,
+            """
+            hostname: Test
+            players : 0 (18 max)
+            # userid name uniqueid connected ping loss state rate
+            #end
+            """);
+
+        var service = CreateService(rcon);
+        var result = await service.BanOneMinuteAsync("STEAM_0:0:1", CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(ServerBanPersistStatus.None, result.PersistStatus);
+        Assert.Equal(
+            ["listid", "banid 1 STEAM_1:0:1 kick", "listid", "status"],
+            rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeip");
+        Assert.DoesNotContain(rcon.Commands, c => c.StartsWith("removeid", StringComparison.Ordinal));
+        Assert.DoesNotContain(rcon.Commands, c => c.StartsWith("removeip", StringComparison.Ordinal));
+        Assert.DoesNotContain(rcon.Commands, c => c.Contains("Toxic", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BanOneMinuteAsync_WhenAlreadyBanned_DoesNotSendBanid()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "0 STEAM_1:0:1 : permanent");
+
+        var service = CreateService(rcon);
+        var result = await service.BanOneMinuteAsync("STEAM_1:0:1", CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("уже в бане", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["listid"], rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c.StartsWith("banid", StringComparison.Ordinal));
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+    }
+
+    [Fact]
+    public async Task BanOneMinuteAsync_WhenListidShowsPermanent_DoesNotClaimTimedSuccess()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "UserID list empty.");
+        rcon.Enqueue(true, "Banid added.");
+        rcon.Enqueue(true, "0 STEAM_1:0:1 : permanent");
+
+        var service = CreateService(rcon);
+        var result = await service.BanOneMinuteAsync("STEAM_1:0:1", CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("временн", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            ["listid", "banid 1 STEAM_1:0:1 kick", "listid"],
+            rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+        Assert.DoesNotContain(rcon.Commands, c => c == "status");
+    }
+
+    [Fact]
+    public async Task UnbanBySteamIdAsync_WhenTemporary_DoesNotSendRemoveid()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "0 STEAM_1:0:1 : 1.000 min");
+
+        var service = CreateService(rcon);
+        var result = await service.UnbanBySteamIdAsync("STEAM_1:0:1", CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("временный", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["listid"], rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c.StartsWith("removeid", StringComparison.Ordinal));
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+    }
+
+    [Fact]
+    public async Task UnbanBySteamIdAsync_WhenDurationUnknown_DoesNotSendRemoveid()
+    {
+        var rcon = new RecordingRconExecutor();
+        rcon.Enqueue(true, "0 STEAM_1:0:1");
+
+        var service = CreateService(rcon);
+        var result = await service.UnbanBySteamIdAsync("STEAM_1:0:1", CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("неизвестен", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["listid"], rcon.Commands);
+        Assert.DoesNotContain(rcon.Commands, c => c.StartsWith("removeid", StringComparison.Ordinal));
+        Assert.DoesNotContain(rcon.Commands, c => c == "writeid");
+    }
+
     private static ServerBanService CreateService(RecordingRconExecutor rcon) =>
         new(rcon, NullLogger<ServerBanService>.Instance);
 }
