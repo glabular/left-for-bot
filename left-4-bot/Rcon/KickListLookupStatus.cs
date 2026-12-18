@@ -6,12 +6,12 @@ namespace left_4_bot.Rcon;
 public enum KickListLookupStatus
 {
     /// <summary>
-    /// The index matched an active snapshot entry.
+    /// The index matched an available snapshot entry and processing started.
     /// </summary>
     Found = 0,
 
     /// <summary>
-    /// No snapshot exists for the chat, list message, and operator combination.
+    /// No snapshot exists for the chat.
     /// </summary>
     Missing = 1,
 
@@ -21,12 +21,17 @@ public enum KickListLookupStatus
     Expired = 2,
 
     /// <summary>
-    /// The snapshot was already consumed by a previous successful selection.
-    /// </summary>
-    AlreadyUsed = 3,
-
-    /// <summary>
     /// The requested number is outside the snapshot range.
     /// </summary>
-    InvalidIndex = 4,
+    InvalidIndex = 3,
+
+    /// <summary>
+    /// The numbered entry is already being processed.
+    /// </summary>
+    InProgress = 4,
+
+    /// <summary>
+    /// The numbered entry was already kicked successfully from this snapshot.
+    /// </summary>
+    AlreadyKicked = 5,
 }

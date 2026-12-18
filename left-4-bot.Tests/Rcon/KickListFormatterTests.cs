@@ -13,12 +13,12 @@ public sealed class KickListFormatterTests
             new KickSelectionEntry("STEAM_1:1:90211457", "noob_slayer"),
         ]);
 
-        Assert.Contains("Игроки на сервере которых можно кикнуть:", html, StringComparison.Ordinal);
+        Assert.Contains("Игроки на сервере, которых можно кикнуть:", html, StringComparison.Ordinal);
         Assert.Contains("steamcommunity.com/profiles/", html, StringComparison.Ordinal);
         Assert.Contains(">ToxicDuck</a>", html, StringComparison.Ordinal);
         Assert.Contains(">noob_slayer</a>", html, StringComparison.Ordinal);
-        Assert.Contains("Использование: /kick N", html, StringComparison.Ordinal);
-        Assert.Contains("Список действует 2 минуты.", html, StringComparison.Ordinal);
+        Assert.Contains("Список актуален 1 минуту.", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Использование: /kick N", html, StringComparison.Ordinal);
         Assert.DoesNotContain(" — STEAM_", html, StringComparison.Ordinal);
         Assert.DoesNotContain("STEAM_1:0:48120391", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Ответь reply", html, StringComparison.OrdinalIgnoreCase);
@@ -35,9 +35,13 @@ public sealed class KickListFormatterTests
         Assert.Contains("steamcommunity.com/profiles/", html, StringComparison.Ordinal);
         Assert.Contains(">ToxicDuck</a>", html, StringComparison.Ordinal);
         Assert.Contains("Бан: 1 минута", html, StringComparison.Ordinal);
-        Assert.EndsWith("Чтобы кикнуть ещё запроси новый список: /kick.", html, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "Можно выбрать другого игрока из этого же списка: /kick N.",
+            html,
+            StringComparison.Ordinal);
         Assert.DoesNotContain("Steam ID:", html, StringComparison.Ordinal);
         Assert.DoesNotContain("STEAM_1:0:48120391", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("запроси новый список", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -52,20 +56,35 @@ public sealed class KickListFormatterTests
             "Dropped ToxicDuck from server (Kicked and banned)",
             html,
             StringComparison.Ordinal);
-        Assert.EndsWith("Чтобы кикнуть ещё запроси новый список: /kick.", html, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "Можно выбрать другого игрока из этого же списка: /kick N.",
+            html,
+            StringComparison.Ordinal);
         Assert.True(
             html.IndexOf("Dropped ToxicDuck", StringComparison.Ordinal)
             < html.IndexOf("Бан: 1 минута", StringComparison.Ordinal));
         Assert.True(
             html.IndexOf("Бан: 1 минута", StringComparison.Ordinal)
-            < html.IndexOf("Чтобы кикнуть ещё", StringComparison.Ordinal));
+            < html.IndexOf("Можно выбрать другого", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void FormatListAlreadyUsedRefresh_MatchesApprovedCopy()
+    public void FormatAlreadyKicked_UsesClickableName()
+    {
+        var html = KickListFormatter.FormatAlreadyKicked("ToxicDuck", "STEAM_1:0:48120391");
+
+        Assert.StartsWith("Игрок ", html, StringComparison.Ordinal);
+        Assert.EndsWith(" уже кикнут.", html, StringComparison.Ordinal);
+        Assert.Contains(">ToxicDuck</a>", html, StringComparison.Ordinal);
+        Assert.Contains("steamcommunity.com/profiles/", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("STEAM_1:0:48120391", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FormatListExpiredRefresh_MatchesApprovedCopy()
     {
         Assert.Equal(
-            "Список уже использован.\nЗапрашиваю новый.",
-            KickListFormatter.FormatListAlreadyUsedRefresh());
+            "Список устарел.\nЗапрашиваю новый.",
+            KickListFormatter.FormatListExpiredRefresh());
     }
 }

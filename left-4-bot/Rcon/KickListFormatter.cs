@@ -21,7 +21,7 @@ public static class KickListFormatter
         ArgumentNullException.ThrowIfNull(players);
 
         var builder = new StringBuilder();
-        builder.AppendLine("Игроки на сервере которых можно кикнуть:");
+        builder.AppendLine("Игроки на сервере, которых можно кикнуть:");
         builder.AppendLine();
 
         for (var i = 0; i < players.Count; i++)
@@ -36,8 +36,7 @@ public static class KickListFormatter
             builder.AppendLine();
         }
 
-        builder.AppendLine("Использование: /kick N");
-        builder.Append("Список действует 2 минуты.");
+        builder.Append("Список актуален 1 минуту.");
 
         return builder.ToString();
     }
@@ -67,14 +66,23 @@ public static class KickListFormatter
 
         return text
             + "\nБан: 1 минута"
-            + "\n\nЧтобы кикнуть ещё запроси новый список: /kick.";
+            + "\n\nМожно выбрать другого игрока из этого же списка: /kick N.";
     }
 
     /// <summary>
-    /// Builds the “list already used” notice before an automatic refresh.
+    /// Builds the notice that the selected player was already kicked from this list.
     /// </summary>
-    public static string FormatListAlreadyUsedRefresh() =>
-        "Список уже использован.\nЗапрашиваю новый.";
+    /// <param name="displayName">In-game name shown as the link text.</param>
+    /// <param name="classicSteamId">Classic Steam ID used to build the profile URL.</param>
+    /// <returns>HTML text for Telegram.</returns>
+    public static string FormatAlreadyKicked(string displayName, string classicSteamId)
+    {
+        var clickable = ModerationListFormatter.FormatClickableName(
+            TruncateName(displayName),
+            classicSteamId);
+
+        return "Игрок " + clickable + " уже кикнут.";
+    }
 
     /// <summary>
     /// Builds the “list expired” notice before an automatic refresh.

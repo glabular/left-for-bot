@@ -1,7 +1,7 @@
 namespace left_4_bot.Rcon;
 
 /// <summary>
-/// In-memory one-shot <c>/kick</c> roster snapshots keyed by chat, like <c>/unban</c> lists.
+/// In-memory reusable <c>/kick</c> roster snapshots keyed by chat.
 /// </summary>
 public sealed class KickSelectionStore
 {
@@ -12,7 +12,7 @@ public sealed class KickSelectionStore
     /// <summary>
     /// How long a kick list remains valid for <c>/kick N</c>.
     /// </summary>
-    public static readonly TimeSpan SelectionTtl = TimeSpan.FromMinutes(2);     
+    public static readonly TimeSpan SelectionTtl = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Creates a store that uses the system clock.
@@ -45,22 +45,30 @@ public sealed class KickSelectionStore
         lock (_gate)
         {
             PruneExpiredUnlocked();
-            _byChat[chatId] = KickListState.Active(entriesByNumber, _time.GetUtcNow());
+
+            var slots = new Dictionary<int, KickSlot>();
+            foreach (var pair in entriesByNumber)
+            {
+                slots[pair.Key] = new KickSlot(pair.Value, KickSlotState.Available);
+            }
+
+            _byChat[chatId] = new KickListState(slots, _time.GetUtcNow());
         }
     }
 
     /// <summary>
-    /// Resolves and atomically consumes a 1-based index from the chat's active list snapshot.
+    /// Atomically starts processing a 1-based index from the chat's active list snapshot.
     /// </summary>
     /// <param name="chatId">Chat of the selection command.</param>
     /// <param name="oneBasedIndex">1-based number from the list.</param>
-    /// <param name="entry">Resolved entry when status is <see cref="KickListLookupStatus.Found"/>.</param>
+    /// <param name="entry">Resolved entry when status is <see cref="KickListLookupStatus.Found"/>
+    /// or <see cref="KickListLookupStatus.AlreadyKicked"/>.</param>
     /// <param name="status">Lookup outcome.</param>
     /// <param name="errorMessage">Operator-facing error when not found.</param>
     /// <returns>
     /// <see langword="true"/> when status is <see cref="KickListLookupStatus.Found"/>; otherwise <see langword="false"/>.
     /// </returns>
-    public bool TryClaim(
+    public bool TryBegin(
         long chatId,
         int oneBasedIndex,
         out KickSelectionEntry? entry,
@@ -69,35 +77,9 @@ public sealed class KickSelectionStore
     {
         lock (_gate)
         {
-            if (_byChat.TryGetValue(chatId, out var state)
-                && state.Kind == KickListStateKind.Active
-                && _time.GetUtcNow() - state.CreatedAt > SelectionTtl)
-            {
-                _byChat.Remove(chatId);
-                PruneExpiredUnlocked();
-                entry = null;
-                status = KickListLookupStatus.Expired;
-                errorMessage = "Список устарел.";
-                return false;
-            }
-
-            PruneExpiredUnlocked();
-
-            if (!_byChat.TryGetValue(chatId, out state))
+            if (!TryGetActiveStateUnlocked(chatId, out var listState, out status, out errorMessage))
             {
                 entry = null;
-                status = KickListLookupStatus.Missing;
-                errorMessage =
-                    "Сначала отправьте /kick без параметров, чтобы получить пронумерованный список.";
-                return false;
-            }
-
-            if (state.Kind == KickListStateKind.Used)
-            {
-                entry = null;
-                status = KickListLookupStatus.AlreadyUsed;
-                errorMessage = "Список уже использован.";
-
                 return false;
             }
 
@@ -110,9 +92,7 @@ public sealed class KickSelectionStore
                 return false;
             }
 
-            var entries = state.EntriesByNumber!;
-
-            if (entries.Count == 0)
+            if (listState.Slots.Count == 0)
             {
                 entry = null;
                 status = KickListLookupStatus.InvalidIndex;
@@ -121,28 +101,154 @@ public sealed class KickSelectionStore
                 return false;
             }
 
-            if (!entries.TryGetValue(oneBasedIndex, out var found))
+            if (!listState.Slots.TryGetValue(oneBasedIndex, out var slot))
             {
                 entry = null;
                 status = KickListLookupStatus.InvalidIndex;
                 errorMessage = $"Номера {oneBasedIndex} нет в списке.";
+
                 return false;
             }
 
-            _byChat[chatId] = KickListState.Used(_time.GetUtcNow());
-            entry = found;
-            status = KickListLookupStatus.Found;
-            errorMessage = string.Empty;
+            switch (slot.State)
+            {
+                case KickSlotState.Available:
+                    listState.Slots[oneBasedIndex] = slot with { State = KickSlotState.InProgress };
+                    entry = slot.Entry;
+                    status = KickListLookupStatus.Found;
+                    errorMessage = string.Empty;
 
-            return true;
+                    return true;
+
+                case KickSlotState.InProgress:
+                    entry = null;
+                    status = KickListLookupStatus.InProgress;
+                    errorMessage = "Кик этого игрока уже выполняется.";
+
+                    return false;
+
+                case KickSlotState.Kicked:
+                    entry = slot.Entry;
+                    status = KickListLookupStatus.AlreadyKicked;
+                    errorMessage = string.Empty;
+
+                    return false;
+
+                default:
+                    entry = null;
+                    status = KickListLookupStatus.InvalidIndex;
+                    errorMessage = "Не удалось выбрать игрока из списка.";
+
+                    return false;
+            }
         }
+    }
+
+    /// <summary>
+    /// Returns an in-progress entry to the available state after a failed kick attempt.
+    /// </summary>
+    /// <param name="chatId">Chat that owns the snapshot.</param>
+    /// <param name="oneBasedIndex">1-based number that was started.</param>
+    public void Release(long chatId, int oneBasedIndex)
+    {
+        lock (_gate)
+        {
+            if (!_byChat.TryGetValue(chatId, out var listState))
+            {
+                return;
+            }
+
+            if (_time.GetUtcNow() - listState.CreatedAt >= SelectionTtl)
+            {
+                _byChat.Remove(chatId);
+
+                return;
+            }
+
+            if (!listState.Slots.TryGetValue(oneBasedIndex, out var slot))
+            {
+                return;
+            }
+
+            if (slot.State == KickSlotState.InProgress)
+            {
+                listState.Slots[oneBasedIndex] = slot with { State = KickSlotState.Available };
+            }
+        }
+    }
+
+    /// <summary>
+    /// Marks an in-progress entry as successfully kicked.
+    /// </summary>
+    /// <param name="chatId">Chat that owns the snapshot.</param>
+    /// <param name="oneBasedIndex">1-based number that was started.</param>
+    public void Complete(long chatId, int oneBasedIndex)
+    {
+        lock (_gate)
+        {
+            if (!_byChat.TryGetValue(chatId, out var listState))
+            {
+                return;
+            }
+
+            if (_time.GetUtcNow() - listState.CreatedAt >= SelectionTtl)
+            {
+                _byChat.Remove(chatId);
+
+                return;
+            }
+
+            if (!listState.Slots.TryGetValue(oneBasedIndex, out var slot))
+            {
+                return;
+            }
+
+            if (slot.State == KickSlotState.InProgress)
+            {
+                listState.Slots[oneBasedIndex] = slot with { State = KickSlotState.Kicked };
+            }
+        }
+    }
+
+    private bool TryGetActiveStateUnlocked(
+        long chatId,
+        out KickListState listState,
+        out KickListLookupStatus status,
+        out string errorMessage)
+    {
+        if (_byChat.TryGetValue(chatId, out listState!)
+            && _time.GetUtcNow() - listState.CreatedAt >= SelectionTtl)
+        {
+            _byChat.Remove(chatId);
+            PruneExpiredUnlocked();
+            status = KickListLookupStatus.Expired;
+            errorMessage = "Список устарел.";
+
+            return false;
+        }
+
+        PruneExpiredUnlocked();
+
+        if (!_byChat.TryGetValue(chatId, out listState!))
+        {
+            status = KickListLookupStatus.Missing;
+            errorMessage =
+                "Сначала отправьте /kick без параметров, чтобы получить пронумерованный список.";
+
+            return false;
+        }
+
+        status = KickListLookupStatus.Found;
+        errorMessage = string.Empty;
+
+        return true;
     }
 
     private void PruneExpiredUnlocked()
     {
         var now = _time.GetUtcNow();
         var staleKeys = _byChat
-            .Where(pair => now - pair.Value.CreatedAt > SelectionTtl)
+            .Where(pair => now - pair.Value.CreatedAt >= SelectionTtl)
             .Select(pair => pair.Key)
             .ToList();
 
@@ -152,23 +258,27 @@ public sealed class KickSelectionStore
         }
     }
 
-    private enum KickListStateKind
+    private enum KickSlotState
     {
-        Active = 0,
-        Used = 1,
+        Available = 0,
+        InProgress = 1,
+        Kicked = 2,
     }
 
-    private sealed record KickListState(
-        KickListStateKind Kind,
-        IReadOnlyDictionary<int, KickSelectionEntry>? EntriesByNumber,
-        DateTimeOffset CreatedAt)
-    {
-        public static KickListState Active(
-            IReadOnlyDictionary<int, KickSelectionEntry> entries,
-            DateTimeOffset createdAt) =>
-            new(KickListStateKind.Active, entries, createdAt);
+    private sealed record KickSlot(KickSelectionEntry Entry, KickSlotState State);
 
-        public static KickListState Used(DateTimeOffset createdAt) =>
-            new(KickListStateKind.Used, null, createdAt);
+    private sealed class KickListState
+    {
+        public KickListState(
+            Dictionary<int, KickSlot> slots,
+            DateTimeOffset createdAt)
+        {
+            Slots = slots;
+            CreatedAt = createdAt;
+        }
+
+        public Dictionary<int, KickSlot> Slots { get; }
+
+        public DateTimeOffset CreatedAt { get; }
     }
 }

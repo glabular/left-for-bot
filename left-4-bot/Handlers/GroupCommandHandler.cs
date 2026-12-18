@@ -41,14 +41,16 @@ public sealed class GroupCommandHandler
         /status — статус сервера.
         /server — подсказка как прописать сервер в игре.
         /restart да | /restart yes — перезагрузить сервер.
+
+        /kick — список игроков, которых можно кикнуть.
+
         /ban — игроки за последние 24 часа которых можно забанить.
         /ban N | /ban &lt;Steam&gt; [причина] — навсегда забанить.
-        /kick — список игроков, которых можно кикнуть.
-        /kick N — кик.
         /unban — список банов на сервере.
         /unban N — снять бан с номером N.
         /unban info N | /unban info &lt;Steam&gt; — карточка бана.
         /unban &lt;Steam&gt; — снять бан по Steam.
+
         /ban ? | /unban ? | /kick ? — подробная справка.
 
         🔎 <b>Проверка игроков</b>
@@ -215,10 +217,10 @@ public sealed class GroupCommandHandler
         <b>Кик игроков</b>
 
         /kick — список игроков на сервере, которых можно кикнуть
-        /kick N — кик N игрока, где N это номер из списка
+        /kick N — кик N игрока из последнего списка
         /kick ? — эта справка
 
-        Список действует 2 минуты. После /kick N запросите список снова.
+        Список актуален 1 минуту.
         """;
 
     private const string KickAccessDeniedText =
@@ -1607,22 +1609,33 @@ public sealed class GroupCommandHandler
             return;
         }
 
-        if (!_kickSelection.TryClaim(
+        if (!_kickSelection.TryBegin(
                 message.Chat.Id,
                 index,
                 out var entry,
                 out var status,
                 out var selectionError))
         {
-            if (status is KickListLookupStatus.AlreadyUsed or KickListLookupStatus.Expired)
+            if (status == KickListLookupStatus.Expired)
             {
                 await bot.SendMessage(
                     message.Chat.Id,
-                    status == KickListLookupStatus.AlreadyUsed
-                        ? KickListFormatter.FormatListAlreadyUsedRefresh()
-                        : KickListFormatter.FormatListExpiredRefresh(),
+                    KickListFormatter.FormatListExpiredRefresh(),
                     cancellationToken: cancellationToken);
                 await HandleKickListAsync(bot, message, cancellationToken);
+                return;
+            }
+
+            if (status == KickListLookupStatus.AlreadyKicked && entry is not null)
+            {
+                await bot.SendMessage(
+                    message.Chat.Id,
+                    KickListFormatter.FormatAlreadyKicked(
+                        entry.DisplayName,
+                        entry.ClassicSteamId),
+                    parseMode: ParseMode.Html,
+                    linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
+                    cancellationToken: cancellationToken);
                 return;
             }
 
@@ -1635,6 +1648,7 @@ public sealed class GroupCommandHandler
 
         if (entry is null)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 "Не удалось выбрать игрока из списка.",
@@ -1651,6 +1665,7 @@ public sealed class GroupCommandHandler
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to load priority Steam IDs before /kick N");
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 "Не удалось проверить приоритетный список. Кик отменён.",
@@ -1660,6 +1675,7 @@ public sealed class GroupCommandHandler
 
         if (IsPriorityCanonical(entry.ClassicSteamId, priorityIds))
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 "Этого игрока нельзя кикнуть: он в приоритетном списке.",
@@ -1671,6 +1687,7 @@ public sealed class GroupCommandHandler
 
         if (configError is not null)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 configError,
@@ -1682,6 +1699,7 @@ public sealed class GroupCommandHandler
 
         if (!statusResult.IsSuccess)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 statusResult.Message,
@@ -1693,6 +1711,7 @@ public sealed class GroupCommandHandler
 
         if (!parsed.IsReliable)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 parsed.ErrorMessage ?? "Не удалось разобрать status.",
@@ -1706,15 +1725,17 @@ public sealed class GroupCommandHandler
 
         if (matchCount == 0)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
-                "Игрок уже не на сервере. Запросите новый список: /kick.",
+                "Игрок уже не на сервере.",
                 cancellationToken: cancellationToken);
             return;
         }
 
         if (matchCount > 1)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 "В status несколько одинаковых Steam ID. Кик отменён.",
@@ -1727,9 +1748,10 @@ public sealed class GroupCommandHandler
             entry.ClassicSteamId);
         if (live is null)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
-                "Игрок уже не на сервере. Запросите новый список: /kick.",
+                "Игрок уже не на сервере.",
                 cancellationToken: cancellationToken);
             return;
         }
@@ -1744,12 +1766,15 @@ public sealed class GroupCommandHandler
 
         if (!result.IsSuccess)
         {
+            _kickSelection.Release(message.Chat.Id, index);
             await bot.SendMessage(
                 message.Chat.Id,
                 result.Message,
                 cancellationToken: cancellationToken);
             return;
         }
+
+        _kickSelection.Complete(message.Chat.Id, index);
 
         var successHtml = KickListFormatter.FormatSuccess(
             live.Name,
