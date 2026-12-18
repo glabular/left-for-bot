@@ -33,6 +33,12 @@ public sealed class UpdateHandler : IUpdateHandler
         Update update,
         CancellationToken cancellationToken)
     {
+        if (update.CallbackQuery is { } callbackQuery)
+        {
+            await HandleCallbackQueryAsync(bot, callbackQuery, cancellationToken);
+            return;
+        }
+
         if (update.Message is not { } message)
         {
             return;
@@ -79,6 +85,35 @@ public sealed class UpdateHandler : IUpdateHandler
         _connectionMonitor.ReportFatalFailure(exception, $"handler:{source}");
 
         return Task.CompletedTask;
+    }
+
+    private async Task HandleCallbackQueryAsync(
+        ITelegramBotClient bot,
+        CallbackQuery callbackQuery,
+        CancellationToken cancellationToken)
+    {
+        if (_settings.GroupChatId == 0)
+        {
+            _logger.LogInformation(
+                "Callback chat Id: {ChatId}, Data: {Data}",
+                callbackQuery.Message?.Chat.Id,
+                callbackQuery.Data);
+
+            return;
+        }
+
+        var chatId = callbackQuery.Message?.Chat.Id;
+
+        if (chatId is null || chatId.Value != _settings.GroupChatId)
+        {
+            _logger.LogDebug(
+                "Ignored callback from chat {ChatId}.",
+                chatId);
+
+            return;
+        }
+
+        await _commandHandler.HandleCallbackQueryAsync(bot, callbackQuery, cancellationToken);
     }
 
     private async Task HandleGroupMessageAsync(

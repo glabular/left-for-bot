@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 
 namespace left_4_bot.Handlers;
 
@@ -220,8 +221,11 @@ public sealed class GroupCommandHandler
         /kick N — кик N игрока из последнего списка
         /kick ? — эта справка
 
+        Выберите игрока кнопкой с его номером. Один список можно использовать для нескольких киков.
         Список актуален 1 минуту.
         """;
+
+    private const string KickCallbackUnavailableToast = "Кнопка недоступна.";
 
     private const string KickAccessDeniedText =
         "Команда /kick доступна только приоритетным игрокам с привязкой /link.";
@@ -295,6 +299,63 @@ public sealed class GroupCommandHandler
         _steamIdResolve = steamIdResolve;
         _banMetadata = banMetadata;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// Handles inline-keyboard callbacks for group moderation actions.
+    /// </summary>
+    public async Task HandleCallbackQueryAsync(
+        ITelegramBotClient bot,
+        CallbackQuery callbackQuery,
+        CancellationToken cancellationToken)
+    {
+        if (!KickCallbackData.TryParse(callbackQuery.Data, out var listId, out var index))
+        {
+            _logger.LogDebug(
+                "Ignored unrecognized callback data from user {TelegramUserId}.",
+                callbackQuery.From.Id);
+
+            await bot.AnswerCallbackQuery(
+                callbackQuery.Id,
+                KickCallbackUnavailableToast,
+                cancellationToken: cancellationToken);
+
+            return;
+        }
+
+        await bot.AnswerCallbackQuery(callbackQuery.Id, cancellationToken: cancellationToken);
+
+        var chatId = callbackQuery.Message?.Chat.Id;
+        var rosterMessageId = callbackQuery.Message?.MessageId;
+
+        if (chatId is null || rosterMessageId is null)
+        {
+            _logger.LogWarning(
+                "Kick callback {ListId} had no accessible message for user {TelegramUserId}.",
+                listId,
+                callbackQuery.From.Id);
+
+            return;
+        }
+
+        if (!IsKickOperator(callbackQuery.From.Id))
+        {
+            await bot.SendMessage(
+                chatId.Value,
+                KickAccessDeniedText,
+                cancellationToken: cancellationToken);
+
+            return;
+        }
+
+        await KickByListIndexAsync(
+            bot,
+            chatId.Value,
+            callbackQuery.From.Id,
+            listId,
+            index,
+            rosterMessageId.Value,
+            cancellationToken);
     }
 
     public async Task HandleAsync(
@@ -1452,7 +1513,7 @@ public sealed class GroupCommandHandler
         string args,
         CancellationToken cancellationToken)
     {
-        if (!IsKickOperator(message))
+        if (message.From?.Id is not { } operatorId || !IsKickOperator(operatorId))
         {
             await bot.SendMessage(
                 message.Chat.Id,
@@ -1475,7 +1536,7 @@ public sealed class GroupCommandHandler
 
         if (string.IsNullOrWhiteSpace(trimmed))
         {
-            await HandleKickListAsync(bot, message, cancellationToken);
+            await HandleKickListAsync(bot, message.Chat.Id, operatorId, cancellationToken);
             return;
         }
 
@@ -1489,29 +1550,36 @@ public sealed class GroupCommandHandler
             return;
         }
 
-        await KickByListIndexAsync(bot, message, index, cancellationToken);
+        await KickByListIndexAsync(
+            bot,
+            message.Chat.Id,
+            operatorId,
+            listId: null,
+            index,
+            rosterMessageId: null,
+            cancellationToken);
     }
 
     private async Task HandleKickListAsync(
         ITelegramBotClient bot,
-        Message message,
+        long chatId,
+        long operatorUserId,
         CancellationToken cancellationToken)
     {
         var configError = _serverRcon.GetConfigurationError();
         if (configError is not null)
         {
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 configError,
                 cancellationToken: cancellationToken);
             return;
         }
 
-        var operatorId = message.From?.Id;
-        if (operatorId is null)
+        if (!IsKickOperator(operatorUserId))
         {
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 KickAccessDeniedText,
                 cancellationToken: cancellationToken);
             return;
@@ -1521,7 +1589,7 @@ public sealed class GroupCommandHandler
         if (!status.IsSuccess)
         {
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 status.Message,
                 cancellationToken: cancellationToken);
             return;
@@ -1532,7 +1600,7 @@ public sealed class GroupCommandHandler
         if (!parsed.IsReliable)
         {
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 parsed.ErrorMessage ?? "Не удалось разобрать status.",
                 cancellationToken: cancellationToken);
             return;
@@ -1548,7 +1616,7 @@ public sealed class GroupCommandHandler
         {
             _logger.LogError(ex, "Failed to load priority Steam IDs for /kick");
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "Не удалось проверить приоритетный список. Кик отменён.",
                 cancellationToken: cancellationToken);
             return;
@@ -1569,7 +1637,7 @@ public sealed class GroupCommandHandler
         if (candidates.Count == 0)
         {
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "На сервере нет игроков, которых можно кикнуть.",
                 cancellationToken: cancellationToken);
             return;
@@ -1582,54 +1650,68 @@ public sealed class GroupCommandHandler
             entriesByNumber[i + 1] = candidates[i];
         }
 
-        await bot.SendMessage(
-            message.Chat.Id,
+        var listId = _kickSelection.SetEntries(chatId, entriesByNumber);
+        var keyboard = KickInlineKeyboardFactory.Create(listId, candidates.Count);
+
+        var sent = await bot.SendMessage(
+            chatId,
             KickListFormatter.FormatRoster(candidates),
             parseMode: ParseMode.Html,
+            replyMarkup: keyboard,
             linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
             cancellationToken: cancellationToken);
 
-        _kickSelection.SetEntries(message.Chat.Id, entriesByNumber);
+        _kickSelection.BindMessageId(chatId, listId, sent.MessageId);
     }
 
     private async Task KickByListIndexAsync(
         ITelegramBotClient bot,
-        Message message,
+        long chatId,
+        long operatorUserId,
+        string? listId,
         int index,
+        int? rosterMessageId,
         CancellationToken cancellationToken)
     {
-        var operatorId = message.From?.Id;
-
-        if (operatorId is null)
-        {
-            await bot.SendMessage(
-                message.Chat.Id,
-                KickAccessDeniedText,
-                cancellationToken: cancellationToken);
-            return;
-        }
-
         if (!_kickSelection.TryBegin(
-                message.Chat.Id,
+                chatId,
+                listId,
                 index,
                 out var entry,
+                out var resolvedListId,
                 out var status,
                 out var selectionError))
         {
             if (status == KickListLookupStatus.Expired)
             {
-                await bot.SendMessage(
-                    message.Chat.Id,
-                    KickListFormatter.FormatListExpiredRefresh(),
-                    cancellationToken: cancellationToken);
-                await HandleKickListAsync(bot, message, cancellationToken);
+                await HandleStaleKickListAsync(
+                    bot,
+                    chatId,
+                    operatorUserId,
+                    listId ?? resolvedListId,
+                    rosterMessageId,
+                    refresh: true,
+                    cancellationToken);
+                return;
+            }
+
+            if (status == KickListLookupStatus.Missing && listId is not null)
+            {
+                await HandleStaleKickListAsync(
+                    bot,
+                    chatId,
+                    operatorUserId,
+                    listId,
+                    rosterMessageId,
+                    refresh: false,
+                    cancellationToken);
                 return;
             }
 
             if (status == KickListLookupStatus.AlreadyKicked && entry is not null)
             {
                 await bot.SendMessage(
-                    message.Chat.Id,
+                    chatId,
                     KickListFormatter.FormatAlreadyKicked(
                         entry.DisplayName,
                         entry.ClassicSteamId),
@@ -1640,17 +1722,21 @@ public sealed class GroupCommandHandler
             }
 
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 selectionError,
                 cancellationToken: cancellationToken);
             return;
         }
 
-        if (entry is null)
+        if (entry is null || resolvedListId is null)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            if (resolvedListId is not null)
+            {
+                _kickSelection.Release(chatId, resolvedListId, index);
+            }
+
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "Не удалось выбрать игрока из списка.",
                 cancellationToken: cancellationToken);
             return;
@@ -1665,9 +1751,9 @@ public sealed class GroupCommandHandler
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to load priority Steam IDs before /kick N");
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "Не удалось проверить приоритетный список. Кик отменён.",
                 cancellationToken: cancellationToken);
             return;
@@ -1675,9 +1761,9 @@ public sealed class GroupCommandHandler
 
         if (IsPriorityCanonical(entry.ClassicSteamId, priorityIds))
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "Этого игрока нельзя кикнуть: он в приоритетном списке.",
                 cancellationToken: cancellationToken);
             return;
@@ -1687,9 +1773,9 @@ public sealed class GroupCommandHandler
 
         if (configError is not null)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 configError,
                 cancellationToken: cancellationToken);
             return;
@@ -1699,9 +1785,9 @@ public sealed class GroupCommandHandler
 
         if (!statusResult.IsSuccess)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 statusResult.Message,
                 cancellationToken: cancellationToken);
             return;
@@ -1711,9 +1797,9 @@ public sealed class GroupCommandHandler
 
         if (!parsed.IsReliable)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 parsed.ErrorMessage ?? "Не удалось разобрать status.",
                 cancellationToken: cancellationToken);
             return;
@@ -1725,9 +1811,9 @@ public sealed class GroupCommandHandler
 
         if (matchCount == 0)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "Игрок уже не на сервере.",
                 cancellationToken: cancellationToken);
             return;
@@ -1735,9 +1821,9 @@ public sealed class GroupCommandHandler
 
         if (matchCount > 1)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "В status несколько одинаковых Steam ID. Кик отменён.",
                 cancellationToken: cancellationToken);
             return;
@@ -1748,9 +1834,9 @@ public sealed class GroupCommandHandler
             entry.ClassicSteamId);
         if (live is null)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 "Игрок уже не на сервере.",
                 cancellationToken: cancellationToken);
             return;
@@ -1758,23 +1844,24 @@ public sealed class GroupCommandHandler
 
         _logger.LogInformation(
             "Kick requested in chat {ChatId} by user {TelegramUserId} -> {SteamId}",
-            message.Chat.Id,
-            operatorId.Value,
+            chatId,
+            operatorUserId,
             entry.ClassicSteamId);
 
         var result = await _serverBan.BanOneMinuteAsync(entry.ClassicSteamId, cancellationToken);
 
         if (!result.IsSuccess)
         {
-            _kickSelection.Release(message.Chat.Id, index);
+            _kickSelection.Release(chatId, resolvedListId, index);
             await bot.SendMessage(
-                message.Chat.Id,
+                chatId,
                 result.Message,
                 cancellationToken: cancellationToken);
             return;
         }
 
-        _kickSelection.Complete(message.Chat.Id, index);
+        _kickSelection.Complete(chatId, resolvedListId, index);
+        await TryUpdateKickRosterMessageAsync(bot, chatId, resolvedListId, cancellationToken);
 
         var successHtml = KickListFormatter.FormatSuccess(
             live.Name,
@@ -1782,24 +1869,128 @@ public sealed class GroupCommandHandler
             result.Message);
 
         await bot.SendMessage(
-            message.Chat.Id,
+            chatId,
             successHtml,
             parseMode: ParseMode.Html,
             linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
             cancellationToken: cancellationToken);
     }
 
-    private bool IsKickOperator(Message message)
+    private async Task HandleStaleKickListAsync(
+        ITelegramBotClient bot,
+        long chatId,
+        long operatorUserId,
+        string? listId,
+        int? rosterMessageId,
+        bool refresh,
+        CancellationToken cancellationToken)
     {
-        var userId = message.From?.Id;
-        if (userId is null)
+        if (listId is not null && !_kickSelection.TryClaimStaleCallback(chatId, listId))
         {
-            return false;
+            return;
         }
+
+        if (rosterMessageId is int messageId)
+        {
+            await TryClearKickKeyboardAsync(bot, chatId, messageId, cancellationToken);
+        }
+        else if (listId is not null
+            && _kickSelection.TryGetMessageId(chatId, listId, out var storedMessageId))
+        {
+            await TryClearKickKeyboardAsync(bot, chatId, storedMessageId, cancellationToken);
+        }
+
+        if (refresh)
+        {
+            await bot.SendMessage(
+                chatId,
+                KickListFormatter.FormatListExpiredRefresh(),
+                cancellationToken: cancellationToken);
+            await HandleKickListAsync(bot, chatId, operatorUserId, cancellationToken);
+            return;
+        }
+
+        await bot.SendMessage(
+            chatId,
+            KickListFormatter.FormatListUnavailable(),
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task TryUpdateKickRosterMessageAsync(
+        ITelegramBotClient bot,
+        long chatId,
+        string listId,
+        CancellationToken cancellationToken)
+    {
+        if (!_kickSelection.TryGetListView(chatId, listId, out var view) || view is null)
+        {
+            return;
+        }
+
+        if (view.MessageId is not int messageId)
+        {
+            return;
+        }
+
+        var kickedNumbers = view.Rows
+            .Where(row => row.IsKicked)
+            .Select(row => row.Number)
+            .ToHashSet();
 
         try
         {
-            var player = _playersService.FindByTelegramUserId(userId.Value);
+            await bot.EditMessageText(
+                chatId,
+                messageId,
+                KickListFormatter.FormatRoster(view),
+                parseMode: ParseMode.Html,
+                replyMarkup: KickInlineKeyboardFactory.Create(
+                    listId,
+                    view.Rows.Count,
+                    kickedNumbers),
+                linkPreviewOptions: new LinkPreviewOptions { IsDisabled = true },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to edit kick roster message {MessageId} in chat {ChatId} for list {ListId}",
+                messageId,
+                chatId,
+                listId);
+        }
+    }
+
+    private async Task TryClearKickKeyboardAsync(
+        ITelegramBotClient bot,
+        long chatId,
+        int messageId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await bot.EditMessageReplyMarkup(
+                chatId,
+                messageId,
+                replyMarkup: new InlineKeyboardMarkup(),
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(
+                ex,
+                "Failed to clear kick keyboard on message {MessageId} in chat {ChatId}",
+                messageId,
+                chatId);
+        }
+    }
+
+    private bool IsKickOperator(long userId)
+    {
+        try
+        {
+            var player = _playersService.FindByTelegramUserId(userId);
 
             return player is { IsPriority: true };
         }
@@ -1808,7 +1999,7 @@ public sealed class GroupCommandHandler
             _logger.LogError(
                 ex,
                 "Failed to resolve kick access for Telegram user {TelegramUserId}",
-                userId.Value);
+                userId);
 
             return false;
         }

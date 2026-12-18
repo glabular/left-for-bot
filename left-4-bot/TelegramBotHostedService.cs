@@ -40,7 +40,11 @@ public sealed class TelegramBotHostedService : BackgroundService
 
         var receiverOptions = new ReceiverOptions
         {
-            AllowedUpdates = Array.Empty<UpdateType>()
+            AllowedUpdates =
+            [
+                UpdateType.Message,
+                UpdateType.CallbackQuery,
+            ]
         };
 
         _ = RunRecoveryProbeAsync(stoppingToken);
