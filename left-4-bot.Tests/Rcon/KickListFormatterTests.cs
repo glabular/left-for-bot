@@ -62,27 +62,19 @@ public sealed class KickListFormatterTests
     }
 
     [Fact]
-    public void FormatSuccess_PutsTipAfterRconDetail()
+    public void FormatSuccess_OmitsRawRconDetail()
     {
-        var html = KickListFormatter.FormatSuccess(
-            "ToxicDuck",
-            "STEAM_1:0:48120391",
-            "Dropped ToxicDuck from server (Kicked and banned)");
+        var html = KickListFormatter.FormatSuccess("ToxicDuck", "STEAM_1:0:48120391");
 
-        Assert.Contains(
-            "Dropped ToxicDuck from server (Kicked and banned)",
-            html,
-            StringComparison.Ordinal);
+        Assert.StartsWith("Кикнут:", html, StringComparison.Ordinal);
+        Assert.Contains("Бан: 1 минута", html, StringComparison.Ordinal);
         Assert.EndsWith(
             "Можно выбрать другого игрока из этого же списка.",
             html,
             StringComparison.Ordinal);
-        Assert.True(
-            html.IndexOf("Dropped ToxicDuck", StringComparison.Ordinal)
-            < html.IndexOf("Бан: 1 минута", StringComparison.Ordinal));
-        Assert.True(
-            html.IndexOf("Бан: 1 минута", StringComparison.Ordinal)
-            < html.IndexOf("Можно выбрать другого", StringComparison.Ordinal));
+        Assert.DoesNotContain("Dropped", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Kicked and banned", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("STEAM_", html, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1865,8 +1865,7 @@ public sealed class GroupCommandHandler
 
         var successHtml = KickListFormatter.FormatSuccess(
             live.Name,
-            entry.ClassicSteamId,
-            result.Message);
+            entry.ClassicSteamId);
 
         await bot.SendMessage(
             chatId,

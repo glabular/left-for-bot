@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using left_4_bot.ServerLogs;
 
 namespace left_4_bot.Rcon;
 
@@ -82,25 +81,20 @@ public static class KickListFormatter
     /// </summary>
     /// <param name="displayName">In-game name shown as the link text.</param>
     /// <param name="classicSteamId">Classic Steam ID used to build the profile URL.</param>
-    /// <param name="rconDetail">Optional RCON response text appended before the tip.</param>
     /// <returns>HTML text for Telegram.</returns>
+    /// <remarks>
+    /// Raw RCON success text is omitted on purpose; server/error detail is shown only when the kick fails.
+    /// </remarks>
     public static string FormatSuccess(
         string displayName,
-        string classicSteamId,
-        string? rconDetail = null)
+        string classicSteamId)
     {
         var clickable = ModerationListFormatter.FormatClickableName(
             TruncateName(displayName),
             classicSteamId);
 
-        var text = "Кикнут: " + clickable;
-
-        if (!string.IsNullOrWhiteSpace(rconDetail))
-        {
-            text += "\n" + StatReportFormatting.EscapeHtml(rconDetail.Trim());
-        }
-
-        return text
+        return "Кикнут: "
+            + clickable
             + "\nБан: 1 минута"
             + "\n\nМожно выбрать другого игрока из этого же списка.";
     }
